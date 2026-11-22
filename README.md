@@ -82,6 +82,10 @@ Unverified behavior belongs in a clearly marked gap, not in a confident runbook.
 
 ## Documentation Check
 
+The gallery safety checks run without Woo, Folio or S3 credentials:
+`mvn -Dtest=MsToWpImageSyncServiceTest test`. They cover a complete gallery,
+a missing image, an absent Folio bundle and a failed Woo update.
+
 Run before handing off a change:
 
 ```bash
