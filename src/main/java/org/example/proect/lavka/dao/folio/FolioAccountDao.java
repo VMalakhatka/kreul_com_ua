@@ -645,17 +645,26 @@ public class FolioAccountDao {
         ), params.toArray());
     }
 
-    public void refreshHeaderTotal(long documentId) {
+    public void refreshCreatedAccountTotal(long documentId) {
+        // Every line belongs to the new document, including non-reserving preorder lines.
+        refreshHeaderTotal(documentId, true);
+    }
+
+    public void refreshAccountedTotal(long documentId) {
+        refreshHeaderTotal(documentId, false);
+    }
+
+    private void refreshHeaderTotal(long documentId, boolean includeUnaccountedLines) {
         jdbc.update("""
                 UPDATE dbo.SCL_NAKL
                 SET SUM_POR = (
                     SELECT ISNULL(SUM(SUM_PREDM), 0)
                     FROM dbo.SCL_MOVE
                     WHERE UNICUM_NUM = ?
-                      AND ISNULL(STND_UCHET, 1) <> 0
+                      AND (? = 1 OR ISNULL(STND_UCHET, 1) <> 0)
                 )
                 WHERE UNICUM_NUM = ?
-                """, documentId, documentId);
+                """, documentId, includeUnaccountedLines ? 1 : 0, documentId);
     }
 
     public record StockRow(String sku,

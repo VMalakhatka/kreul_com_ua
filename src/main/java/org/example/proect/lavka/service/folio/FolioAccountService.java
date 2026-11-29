@@ -189,7 +189,7 @@ public class FolioAccountService {
         }
 
         dao.rememberExternalRequest(request.externalRequestId().trim(), documentId);
-        dao.refreshHeaderTotal(documentId);
+        dao.refreshCreatedAccountTotal(documentId);
         return get(documentId);
     }
 
@@ -223,7 +223,7 @@ public class FolioAccountService {
         }
 
         dao.updateLineQuantity(documentId, recno, request.quantity());
-        dao.refreshHeaderTotal(documentId);
+        dao.refreshAccountedTotal(documentId);
         return get(documentId);
     }
 
@@ -280,7 +280,7 @@ public class FolioAccountService {
                 product.ball5()
         ));
         reserveOrThrow(sku, warehouseId, request.quantity());
-        dao.refreshHeaderTotal(documentId);
+        dao.refreshAccountedTotal(documentId);
         return get(documentId);
     }
 
@@ -292,7 +292,7 @@ public class FolioAccountService {
 
         dao.release(line.sku(), line.warehouseId(), line.quantity());
         dao.deleteLine(documentId, recno);
-        dao.refreshHeaderTotal(documentId);
+        dao.refreshAccountedTotal(documentId);
         return get(documentId);
     }
 
@@ -313,7 +313,7 @@ public class FolioAccountService {
 
         dao.cancelLines(documentId);
         dao.cancelHeader(documentId);
-        dao.refreshHeaderTotal(documentId);
+        dao.refreshAccountedTotal(documentId);
         return get(documentId);
     }
 
