@@ -12,6 +12,7 @@ import org.example.proect.lavka.dao.wp.WpProductDao;
 import org.example.proect.lavka.dto.CardTovExportOutDto;
 import org.example.proect.lavka.dto.SeenItem;
 import org.example.proect.lavka.dto.sync.SyncRunResponse;
+import org.example.proect.lavka.utils.FullSyncSku;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
@@ -56,11 +57,11 @@ public class SyncServiceImpl implements SyncService {
         for (SeenItem item : seen) {
             Long previous = ids.putIfAbsent(item.sku(), item.postId());
             if (previous != null && !previous.equals(item.postId())) throw new IllegalStateException("WOO_PRODUCT_MATCH_AMBIGUOUS");
-            previous = ids.putIfAbsent(item.sku().replace('\u00a0', ' ').trim(), item.postId());
+            previous = ids.putIfAbsent(FullSyncSku.key(item.sku()), item.postId());
             if (previous != null && !previous.equals(item.postId())) throw new IllegalStateException("WOO_PRODUCT_MATCH_AMBIGUOUS");
         }
         for (CardTovExportOutDto update : updates) {
-            Long id = ids.get(update.sku().replace('\u00a0', ' ').trim());
+            Long id = ids.get(FullSyncSku.key(update.sku()));
             if (id == null) throw new IllegalStateException("WOO_PRODUCT_MATCH_MISSING");
             ids.put(update.sku(), id);
         }
@@ -168,7 +169,7 @@ public class SyncServiceImpl implements SyncService {
         // === 2. Глобальный курсор (переходит между окнами Woo)
         String globalCursorAfter = (startCursorAfter == null || startCursorAfter.isBlank())
                 ? null
-                : startCursorAfter.trim();
+                : startCursorAfter;
 
         boolean stopeedByLimit = false;
         try {
@@ -432,6 +433,7 @@ public class SyncServiceImpl implements SyncService {
         toAdd    = (toAdd    == null) ? List.of() : toAdd;
         toDelete = (toDelete == null) ? List.of() : toDelete;
         existingIdsBySku = (existingIdsBySku == null) ? java.util.Map.of() : existingIdsBySku;
+        if (!toDelete.isEmpty()) cardTovExportService.verifyDeletionTargets(toDelete, existingIdsBySku);
 
         // ---------- create ----------
         java.util.List<java.util.Map<String,Object>> createList = new java.util.ArrayList<>();
@@ -470,24 +472,12 @@ public class SyncServiceImpl implements SyncService {
             updateList.add(prod);
         }
 
-        // 2b. удаления: формируем delete[] (force=true). Если id неизвестен — отправим update со статусом trash
+        // Only delete by a rechecked Woo ID. Never fall back to trashing a guessed SKU.
         java.util.List<java.util.Map<String,Object>> deleteList = new java.util.ArrayList<>();
         for (String sku : toDelete) {
             if (sku == null || sku.isBlank()) continue;
 
-            Long knownId = existingIdsBySku.get(sku.trim());
-            if (knownId != null && knownId > 0) {
-                java.util.Map<String,Object> del = new java.util.HashMap<>();
-                del.put("id", knownId);
-                del.put("force", true); // без корзины, сразу удалить
-                deleteList.add(del);
-            } else {
-                // fallback: если нет id в текущем окне, попробуем пометить в корзину по sku
-                java.util.Map<String,Object> trash = new java.util.HashMap<>();
-                trash.put("sku", sku.trim());
-                trash.put("status", "trash");
-                updateList.add(trash);
-            }
+            deleteList.add(Map.of("id", existingIdsBySku.get(sku), "force", true));
         }
 
         java.util.Map<String,Object> payload = new java.util.HashMap<>();
@@ -521,7 +511,7 @@ public class SyncServiceImpl implements SyncService {
         return result;
     }
 
-    private static String unitSkuKey(String sku) { return sku == null ? "" : sku.replace('\u00a0', ' ').trim(); }
+    private static String unitSkuKey(String sku) { return FullSyncSku.key(sku); }
 
     static Map<String, Long> indexWooUpdateIds(List<SeenItem> window) {
         Map<String, Long> ids = new LinkedHashMap<>();
@@ -569,7 +559,7 @@ public class SyncServiceImpl implements SyncService {
         } else {
             // иначе Woo будет матчить по sku
             if (dto.sku() != null && !dto.sku().isBlank()) {
-                m.put("sku", dto.sku().trim());
+                m.put("sku", FullSyncSku.key(dto.sku()));
             }
         }
 

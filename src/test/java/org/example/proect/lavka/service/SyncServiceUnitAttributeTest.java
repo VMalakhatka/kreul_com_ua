@@ -191,12 +191,12 @@ class SyncServiceUnitAttributeTest {
         verifyNoInteractions(cards,woo,locations);
     }
 
-    @Test void identityIndexAllowsSameIdButDoesNotInventCaseOrInternalWhitespaceMatching() {
+    @Test void identityIndexFoldsRepeatedSpacesButPreservesCaseAndTokenBoundaries() {
         var ids=SyncServiceImpl.indexWooUpdateIds(List.of(new SeenItem(" A ","",100L),
                 new SeenItem("\u00a0A","",100L),new SeenItem("a","",101L),new SeenItem("A  B","",102L)));
-        assertThat(ids).containsOnlyKeys("A","a","A  B")
-                .containsEntry("A",100L).containsEntry("a",101L).containsEntry("A  B",102L);
-        assertThat(ids).doesNotContainKey("A B");
+        assertThat(ids).containsOnlyKeys("A","a","A B")
+                .containsEntry("A",100L).containsEntry("a",101L).containsEntry("A B",102L);
+        assertThat(ids).doesNotContainKey("AB");
     }
 
     @Test void missingAttributesStillFailClosedInsteadOfClearingOtherAttributes() {

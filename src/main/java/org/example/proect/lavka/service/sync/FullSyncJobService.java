@@ -4,6 +4,7 @@ import jakarta.annotation.PreDestroy;
 import org.example.proect.lavka.client.WooApiClient;
 import org.example.proect.lavka.dao.wp.FullSyncJobStore;
 import org.example.proect.lavka.service.SyncService;
+import org.example.proect.lavka.utils.FullSyncSku;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
@@ -108,7 +109,8 @@ public class FullSyncJobService {
                     job.status = "OUTCOME_UNKNOWN"; job.error = e.getMessage(); store.save(job); return;
                 } catch (RuntimeException e) {
                     log.warn("Full sync {} preparation failed: {}", id, e.getClass().getSimpleName());
-                    job.status = "COMPLETED_WITH_ERRORS"; job.error = "CHUNK_READ_OR_PREPARATION_FAILED";
+                    job.status = "COMPLETED_WITH_ERRORS";
+                    job.error = e instanceof FullSyncSku.Conflict ? e.getMessage() : "CHUNK_READ_OR_PREPARATION_FAILED";
                     job.errorCount++; job.inFlight = false; job.safeToRelease = true; store.save(job); return;
                 }
                 if (!result.exhausted() && (result.nextAfter() == null || Objects.equals(result.nextAfter(), job.cursor))) {

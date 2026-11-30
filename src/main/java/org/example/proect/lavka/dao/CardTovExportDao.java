@@ -14,6 +14,8 @@ public interface CardTovExportDao {
     /** Ровно по списку SKU (для update/delete) */
     List<CardTovExportDto> findBySkus(Collection<String> skus);
 
+    List<String> findFullSyncSkuAliases(Collection<String> compactKeys);
+
     /**
      * Найти новые товары в интервале (minSku, maxSku), которых нет у Woo (exclude),
      * ограничивая капом cap.

@@ -127,6 +127,17 @@ public class CardTovExportDaoImpl extends AbstractRetryingDao implements CardTov
         return queryCards(sql, params);
     }
 
+    @Override
+    public List<String> findFullSyncSkuAliases(Collection<String> compactKeys) {
+        if (compactKeys.isEmpty()) return List.of();
+        // SQL Server 2000: use the export source, not the current Woo/Folio page.
+        return namedJdbc.queryForList("""
+                SELECT sku FROM dbo.card_tov_export
+                WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(sku, ' ', ''), CHAR(160), ''),
+                      CHAR(9), ''), CHAR(13), ''), CHAR(10), '') IN (:keys)
+                """, Map.of("keys", compactKeys), String.class);
+    }
+
 @Override
 public List<CardTovExportDto> findBetweenExcluding(
         String minSku, String maxSku,

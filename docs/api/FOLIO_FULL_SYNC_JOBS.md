@@ -49,7 +49,8 @@ hash-based skipping; force refresh ignores hashes. Dry run does not write produc
 or category descriptions; existing diff category-path resolution may create missing
 categories, as in the legacy preview. Do not describe this as an entirely read-only
 preview. The historical JSON counter `drafted` counts acknowledged `delete[]`
-operations, not soft drafts: the existing full-sync deletion policy is unchanged.
+operations, not soft drafts. Genuine removals retain the existing deletion policy;
+whitespace differences are not evidence of removal.
 The new UI labels it "Removed from Woo". Counts are checkpointed chunks only; an uncertain final chunk may have
 additional writes that are deliberately not claimed as confirmed progress.
 
@@ -78,6 +79,26 @@ trigger batch retries or recursive splitting. Category POSTs inside diff and
 description writes also bypass legacy automatic retries in this workflow.
 `safeToRelease:true` is emitted only after Java has stopped issuing writes for
 this job; WordPress validates job identity and request fields before unlocking.
+
+## SKU matching and deletion guard
+
+Raw Folio and Woo SKUs remain the source of paging cursors. Only for identity,
+leading/trailing spaces are trimmed and runs of spaces, tabs, CR/LF and NBSP
+become one space. For example, Folio `ЯЯЖ-НАБОР НД №  7` updates the existing
+Woo `ЯЯЖ-НАБОР НД № 7` by product ID without rewriting its SKU. Set № 8 remains
+a separate item. Before proposing a creation, include products and variations
+outside the current Woo page. Advance past the raw rows examined, even if all
+of them are aliases that need no creation.
+
+Do not infer identity when two source rows or two Woo IDs have the same match
+key, or create a new card alongside a Woo SKU differing only by word boundaries.
+Before planning a removal and again when building the outgoing batch, check the
+entire Folio export source with spaces removed. For example, `AB12` and `AB 12`
+are not auto-merged but their resemblance vetoes deletion. A failed read is not
+evidence of absence. Re-read the Woo SKU and ID before building the deletion;
+there is no fallback to trash by SKU. A conflict stops the affected batch before product writes;
+inspect the reported SKU (`FULL_SYNC_SKU_AMBIGUOUS` / `FULL_SYNC_DELETE_BLOCKED`).
+No data migration or restoration of previously deleted Woo IDs is performed.
 
 ## Rollout and Recovery
 

@@ -19,6 +19,8 @@ public interface WpProductDao {
 
     Map<String, Long> findIdsBySkus(Collection<String> skus);
 
+    List<SeenItem> findFullSyncSkuAliases(Collection<String> compactKeys);
+
     public Long findAttachmentIdByS3KeyOrGuid(String s3Key, String guid);
 
     public Long findFeaturedId(long productId);

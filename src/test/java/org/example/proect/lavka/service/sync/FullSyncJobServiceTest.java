@@ -34,6 +34,15 @@ class FullSyncJobServiceTest {
     }
     FullSyncJob saved() { return persisted.get(request.jobId()); }
 
+    @Test void skuConflictRecordsArticleAndReleasesTheFinishedJob() {
+        when(sync.runDurableChunk(50,"!",false,false)).thenThrow(
+                new org.example.proect.lavka.utils.FullSyncSku.Conflict("FULL_SYNC_DELETE_BLOCKED","SET  7"));
+        jobs.start(request); queue.remove().run();
+        assertThat(saved().error).isEqualTo("FULL_SYNC_DELETE_BLOCKED: SET 7");
+        assertThat(saved().status).isEqualTo("COMPLETED_WITH_ERRORS");
+        assertThat(saved().safeToRelease).isTrue();
+    }
+
     @Test void startReturnsBeforeWorkAndDuplicateIdNeverCreatesAnotherWorker() {
         assertThat(jobs.start(request).status).isEqualTo("QUEUED");
         jobs.start(request); jobs.status(request.jobId());

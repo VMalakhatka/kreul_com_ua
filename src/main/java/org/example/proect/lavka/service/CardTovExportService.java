@@ -15,6 +15,7 @@ import org.slf4j.Marker;
 import org.slf4j.MarkerFactory;
 
 import org.example.proect.lavka.utils.FullSyncHash;
+import org.example.proect.lavka.utils.FullSyncSku;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -49,10 +50,11 @@ public class CardTovExportService {
         if (skus.isEmpty()) return Map.of();
         if (skus.size() > 1000) throw new IllegalArgumentException("Unit lookup exceeds sync window");
         Map<String, String> units = new LinkedHashMap<>();
-        for (CardTovExportDto dto : dao.findBySkus(skus)) {
+        for (CardTovExportDto dto : matchedSourceCards(skus)) {
             if (dto.getEDIN_IZMER() != null && !dto.getEDIN_IZMER().isBlank())
-                units.put(nz(dto.getSku()), dto.getEDIN_IZMER().trim());
+                units.put(FullSyncSku.key(dto.getSku()), dto.getEDIN_IZMER().trim());
         }
+        checkUpdateAliases(units.keySet());
         return units;
     }
 
@@ -101,7 +103,7 @@ public class CardTovExportService {
             Map<String, String> wooHashByNorm = (seen == null ? List.<ItemHash>of() : seen).stream()
                     .filter(it -> it != null && notBlank(it.sku()))
                     .collect(Collectors.toMap(
-                            it -> nz(it.sku()),  // КЛЮЧ = НОРМАЛИЗОВАННЫЙ SKU
+                            it -> FullSyncSku.key(it.sku()),
                             it -> nz(it.hash()),
                             (a, b) -> a
                     ));
@@ -109,11 +111,14 @@ public class CardTovExportService {
             List<String> wooSkusNorm = new ArrayList<>(wooHashByNorm.keySet());
             Collections.sort(wooSkusNorm);
 
-            final String originalMaxWooNorm = wooSkusNorm.isEmpty() ? null : wooSkusNorm.get(wooSkusNorm.size() - 1);
+            final String anchorRaw = wooSkusRaw.stream().max(Comparator.comparing(CardTovExportService::nz)).orElse(null);
 
             // norm → raw (для возврата RAW в toDelete и для якоря nextAfter)
             Map<String, String> normToRaw = new HashMap<>();
-            for (String raw : wooSkusRaw) normToRaw.putIfAbsent(nz(raw), raw);
+            for (String raw : wooSkusRaw) {
+                String previous = normToRaw.putIfAbsent(FullSyncSku.key(raw), raw);
+                if (previous != null && !previous.equals(raw)) throw ambiguous(raw);
+            }
 
             // Пустое окно Woo → обычная страница
             if (wooSkusNorm.isEmpty()) {
@@ -121,14 +126,16 @@ public class CardTovExportService {
                 var page = page(afterSku, limit);
                 long dtEmpty = System.currentTimeMillis() - t0;
                 log.info(OPS, "[export.diff] res(last={}, nextAfter={}, create={}, update={}, delete={}) ms={}", page.last(), page.nextAfter(), page.items().size(), 0, 0, dtEmpty);
-                return new DiffResult(page.nextAfter(), page.last(), List.of(), List.of(), page.items());
+                Set<String> existing = existingCreateKeys(page.items().stream().map(CardTovExportOutDto::sku).toList());
+                return new DiffResult(page.nextAfter(), page.last(), List.of(), List.of(), page.items().stream()
+                        .filter(item -> !existing.contains(FullSyncSku.key(item.sku()))).toList());
             }
 
             // 2) MS снимок по RAW-списку
-            List<CardTovExportDto> fromMsByIn = dao.findBySkus(wooSkusRaw);
+            List<CardTovExportDto> fromMsByIn = matchedSourceCards(wooSkusRaw);
             Set<String> foundInMsNorm = fromMsByIn.stream()
                     .map(CardTovExportDto::getSku)
-                    .map(CardTovExportService::nz)
+                    .map(FullSyncSku::key)
                     .collect(Collectors.toSet());
 
             // toDelete: те норм-SKU, которых нет в MS
@@ -139,30 +146,33 @@ public class CardTovExportService {
                     .toList();
 
             if (!toDeleteRaw.isEmpty()) {
+                assertAbsentBeforeDeletion(toDeleteRaw); // Also protects callers of the standalone diff endpoint.
                 List<String> sample = toDeleteRaw.size() > 20 ? toDeleteRaw.subList(0, 20) : toDeleteRaw;
                 log.warn(MISMATCH, "[export.diff] toDelete count={} sample={}", toDeleteRaw.size(), sample);
             }
 
             // ❗️Остаток окна Woo после удаления
             Set<String> remainingNorm = new LinkedHashSet<>(wooSkusNorm);
-            remainingNorm.removeAll(toDeleteRaw.stream().map(CardTovExportService::nz).collect(Collectors.toSet()));
+            remainingNorm.removeAll(toDeleteRaw.stream().map(FullSyncSku::key).collect(Collectors.toSet()));
 
             if (remainingNorm.isEmpty()) {
                 // Если после удаления никого не осталось → нет UPDATE, только ADD
                 int cap = Math.min(1000, Math.max(1, limit));
                 int capPlus1 = cap + 1;
-                boolean moreCreates = false;
 
                 // Берём кандидатов на ADD без SQL-exclude, фильтруем в Java по норм-ключам
                 List<CardTovExportDto> addRawDtos =
                         (afterSku == null || afterSku.isEmpty())
                                 ? dao.findPage(null, capPlus1)
                                 : dao.findGreaterThan(afterSku, capPlus1);
+                boolean moreCreates = addRawDtos.size() >= cap;
+                if (moreCreates) addRawDtos = addRawDtos.subList(0, cap);
+                String lastRead = addRawDtos.isEmpty() ? null : addRawDtos.get(addRawDtos.size() - 1).getSku();
                 if (!addRawDtos.isEmpty())
                     addRawDtos = filterCreatesThatAlreadyExistInWooDtos(addRawDtos);
 
                 addRawDtos = addRawDtos.stream()
-                        .filter(d -> !wooSkusNorm.contains(nz(d.getSku())))
+                        .filter(d -> !wooHashByNorm.containsKey(FullSyncSku.key(d.getSku())))
                         .toList();
 
                 Map<String, Long> idsByHashAdd = ensureCategoriesForDtos(addRawDtos);
@@ -171,15 +181,7 @@ public class CardTovExportService {
                         .map(this::withHash)
                         .toList();
 
-                if (toCreateFull.size() > cap) {
-                    moreCreates = true;
-                    toCreateFull = toCreateFull.subList(0, cap);
-                }
-
-                String lastAddRaw = toCreateFull.isEmpty() ? null : toCreateFull.get(toCreateFull.size() - 1).sku();
-                String anchorRaw = (originalMaxWooNorm == null) ? null : normToRaw.get(originalMaxWooNorm);
-
-                String nextAfter2 = moreCreates ? lastAddRaw : maxSku(lastAddRaw, anchorRaw);
+                String nextAfter2 = moreCreates ? lastRead : maxSku(lastRead, anchorRaw);
                 boolean last2 = !moreCreates;
 
                 long dt = System.currentTimeMillis() - t0;
@@ -195,13 +197,14 @@ public class CardTovExportService {
                     .toList();
 
             Map<String, CardTovExportOutDto> msByNorm = msSnapshot.stream()
-                    .collect(Collectors.toMap(o -> nz(o.sku()), x -> x, (a, b) -> a));
+                    .collect(Collectors.toMap(o -> FullSyncSku.key(o.sku()), x -> x));
 
             List<CardTovExportOutDto> toUpdateFull = remainingNorm.stream()
                     .map(msByNorm::get)
                     .filter(Objects::nonNull)
-                    .filter(o -> forceRefresh || !Objects.equals(o.hash(), wooHashByNorm.get(nz(o.sku()))))
+                    .filter(o -> forceRefresh || !Objects.equals(o.hash(), wooHashByNorm.get(FullSyncSku.key(o.sku()))))
                     .toList();
+            checkUpdateAliases(toUpdateFull.stream().map(CardTovExportOutDto::sku).toList());
 
             if (!toUpdateFull.isEmpty()) {
                 List<CardTovExportOutDto> sampleUp = toUpdateFull.size() > 20 ? toUpdateFull.subList(0, 20) : toUpdateFull;
@@ -212,21 +215,22 @@ public class CardTovExportService {
             // ADD: также без SQL-exclude, фильтр по norm в Java
             int cap = Math.min(1000, Math.max(1, limit));
             int capPlus1 = cap + 1;
-            boolean moreCreates = false;
             List<CardTovExportOutDto> toCreateFull;
             {
-                String anchorRaw = (originalMaxWooNorm == null) ? null : normToRaw.get(originalMaxWooNorm);
                 Set<String> presentNorm = new HashSet<>(wooSkusNorm);
 
                 List<CardTovExportDto> addRawDtos =
                         (afterSku == null || afterSku.isEmpty())
                                 ? dao.findLessThanExcluding(anchorRaw, presentNorm, capPlus1)
                                 : dao.findBetweenExcluding(afterSku, anchorRaw, presentNorm, capPlus1);
+                boolean moreCreates = addRawDtos.size() >= cap;
+                if (moreCreates) addRawDtos = addRawDtos.subList(0, cap);
+                String lastRead = addRawDtos.isEmpty() ? null : addRawDtos.get(addRawDtos.size() - 1).getSku();
                 if (!addRawDtos.isEmpty())
                     addRawDtos = filterCreatesThatAlreadyExistInWooDtos(addRawDtos);
 
                 addRawDtos = addRawDtos.stream()
-                        .filter(d -> !presentNorm.contains(nz(d.getSku())))
+                        .filter(d -> !presentNorm.contains(FullSyncSku.key(d.getSku())))
                         .toList();
 
                 Map<String, Long> idsByHashAdd = ensureCategoriesForDtos(addRawDtos);
@@ -235,13 +239,7 @@ public class CardTovExportService {
                         .map(this::withHash)
                         .toList();
 
-                if (toCreateFull.size() > cap) {
-                    moreCreates = true;
-                    toCreateFull = toCreateFull.subList(0, cap);
-                }
-
-                String lastAddRaw = toCreateFull.isEmpty() ? null : toCreateFull.get(toCreateFull.size() - 1).sku();
-                String nextAfter3 = moreCreates ? lastAddRaw : maxSku(lastAddRaw, anchorRaw);
+                String nextAfter3 = moreCreates ? lastRead : maxSku(lastRead, anchorRaw);
                 boolean last3 = !moreCreates;
 
                 long dt = System.currentTimeMillis() - t0;
@@ -408,20 +406,108 @@ public class CardTovExportService {
                 .toList();
         if (candSkusRaw.isEmpty()) return creates;
 
-        log.debug(OPS, "[export.create.filter] candidates={} afterSkuListBuilt", candSkusRaw.size());
-
-        Map<String, Long> existsBySkuRaw = wpProductDao.findIdsBySkus(candSkusRaw);
-
-        Set<String> existsNorm = existsBySkuRaw.keySet().stream()
-                .filter(Objects::nonNull)
-                .map(CardTovExportService::nz)
-                .collect(Collectors.toSet());
-
-        List<CardTovExportDto> out = creates.stream()
-                .filter(d -> d != null && !existsNorm.contains(nz(d.getSku())))
+        Set<String> existsNorm = existingCreateKeys(candSkusRaw);
+        return creates.stream()
+                .filter(d -> d != null && !existsNorm.contains(FullSyncSku.key(d.getSku())))
                 .toList();
+    }
 
-        log.debug(OPS, "[export.create.filter] existsRaw={} existsNorm={} result={}", existsBySkuRaw.size(), existsNorm.size(), out.size());
-        return out;
+    private static IllegalStateException ambiguous(String sku) {
+        return new FullSyncSku.Conflict("FULL_SYNC_SKU_AMBIGUOUS", sku);
+    }
+
+    private static Set<String> compactKeys(Collection<String> skus) {
+        return skus.stream().map(FullSyncSku::compact).collect(Collectors.toSet());
+    }
+
+    private Map<String,String> sourceAliases(Set<String> wanted) {
+        Map<String,String> actual = new LinkedHashMap<>();
+        if (!wanted.isEmpty()) for (String raw : dao.findFullSyncSkuAliases(compactKeys(wanted))) {
+            String key = FullSyncSku.key(raw);
+            if (wanted.contains(key) && actual.putIfAbsent(key, raw) != null) throw ambiguous(raw);
+        }
+        return actual;
+    }
+
+    private List<CardTovExportDto> matchedSourceCards(Collection<String> skus) {
+        var wanted = skus.stream().map(FullSyncSku::key).collect(Collectors.toSet());
+        var cards = new ArrayList<CardTovExportDto>();
+        var found = new HashSet<String>();
+        for (var card : dao.findBySkus(skus)) {
+            String key = FullSyncSku.key(card.getSku());
+            if (!wanted.contains(key)) continue; // SQL collation can return a wider match.
+            if (!found.add(key)) throw ambiguous(key);
+            cards.add(card);
+        }
+        // Keep the indexed path for unchanged exact matches. Resolve misses across the raw page boundary.
+        wanted.removeAll(found);
+        var missing = sourceAliases(wanted).values();
+        if (!missing.isEmpty()) {
+            for (var card : dao.findBySkus(missing)) {
+                String key = FullSyncSku.key(card.getSku());
+                if (!wanted.contains(key)) continue;
+                if (!found.add(key)) throw ambiguous(key);
+                cards.add(card);
+            }
+            if (!found.containsAll(missing.stream().map(FullSyncSku::key).toList()))
+                throw new IllegalStateException("FULL_SYNC_SKU_SOURCE_CHANGED");
+        }
+        return cards;
+    }
+
+    private void checkUpdateAliases(Collection<String> skus) {
+        if (skus.isEmpty()) return;
+        sourceAliases(skus.stream().map(FullSyncSku::key).collect(Collectors.toSet()));
+        existingWooKeys(skus, false);
+    }
+
+    private Set<String> existingCreateKeys(List<String> skus) {
+        if (skus.isEmpty()) return Set.of();
+        var wanted = new HashSet<String>();
+        for (String sku : skus) if (!wanted.add(FullSyncSku.key(sku))) throw ambiguous(sku);
+        sourceAliases(wanted); // Two source rows may fall in different raw paging windows.
+        return existingWooKeys(skus, true);
+    }
+
+    private Set<String> existingWooKeys(Collection<String> skus, boolean forCreate) {
+        var wanted = skus.stream().map(FullSyncSku::key).collect(Collectors.toSet());
+        Map<String, Long> ids = new HashMap<>();
+        Set<String> occupied = new HashSet<>();
+        for (var row : wpProductDao.findFullSyncSkuAliases(compactKeys(wanted))) {
+            String key = FullSyncSku.key(row.sku());
+            occupied.add(FullSyncSku.compact(key));
+            if (wanted.contains(key)) registerWooId(ids, key, row.postId());
+        }
+        if (forCreate) for (String key : wanted)
+            if (!ids.containsKey(key) && occupied.contains(FullSyncSku.compact(key))) throw ambiguous(key);
+        return ids.keySet();
+    }
+
+    private static void registerWooId(Map<String,Long> ids, String key, Long id) {
+        Long previous = ids.putIfAbsent(key, id);
+        if (previous != null && !previous.equals(id)) throw ambiguous(key);
+    }
+
+    public void assertAbsentBeforeDeletion(Collection<String> skus) {
+        if (skus.isEmpty()) return;
+        var aliases = dao.findFullSyncSkuAliases(compactKeys(skus));
+        if (!aliases.isEmpty()) throw new FullSyncSku.Conflict("FULL_SYNC_DELETE_BLOCKED", aliases.get(0));
+    }
+
+    public void verifyDeletionTargets(Collection<String> skus, Map<String,Long> expectedIds) {
+        assertAbsentBeforeDeletion(skus);
+        var pending = new HashSet<>(skus);
+        var confirmed = new HashSet<String>();
+        Map<String,Long> idsByCompact = new HashMap<>();
+        for (var row : wpProductDao.findFullSyncSkuAliases(compactKeys(skus))) {
+            if (!pending.contains(row.sku()) || row.postId() == null || row.postId() <= 0
+                    || !row.postId().equals(expectedIds.get(row.sku()))) {
+                throw new FullSyncSku.Conflict("FULL_SYNC_DELETE_BLOCKED", row.sku());
+            }
+            registerWooId(idsByCompact, FullSyncSku.compact(row.sku()), row.postId());
+            confirmed.add(row.sku());
+        }
+        pending.removeAll(confirmed);
+        if (!pending.isEmpty()) throw new FullSyncSku.Conflict("FULL_SYNC_DELETE_BLOCKED", pending.iterator().next());
     }
 }
