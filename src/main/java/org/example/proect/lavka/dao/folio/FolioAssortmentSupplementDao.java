@@ -15,14 +15,18 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Quantity-only supplement for warehouses outside the published economic snapshots. */
+/** Net quantity and sales value supplement for warehouses outside the published economic snapshots. */
 @Repository
 public class FolioAssortmentSupplementDao {
     private final JdbcTemplate jdbc;
     public FolioAssortmentSupplementDao(@Qualifier("folioJdbcTemplate") JdbcTemplate jdbc) { this.jdbc = jdbc; }
 
-    public record Row(String sku, String org, String units) {}
+    public record Row(String sku, String org, String units, String salesAmount) {}
     private record Key(String sku, String org) {}
+
+    private record Totals(BigDecimal units, BigDecimal amount) {
+        Totals add(Totals other) { return new Totals(units.add(other.units), amount.add(other.amount)); }
+    }
 
     public List<Row> read(LocalDate from, LocalDate through, List<Integer> published) {
         if (!"Paint_Ua".equalsIgnoreCase(jdbc.queryForObject("SELECT DB_NAME()",String.class))) {
@@ -30,11 +34,11 @@ public class FolioAssortmentSupplementDao {
         }
         // m.ORG_PREDM and m.VID_DOC fallbacks are the same as the snapshot source.
         String sql = """
-            SELECT t.sku,t.org,t.op,t.org_type,t.kind,t.ret,SUM(t.units) AS units FROM (
+            SELECT t.sku,t.org,t.op,t.org_type,t.kind,t.ret,SUM(t.units) AS units,SUM(t.sale_amount) AS sale_amount FROM (
                 SELECT ISNULL(a.COD_ARTIC,m.NAME_PREDM) AS sku,
                        CASE WHEN ISNULL(m.ORG_PREDM,'')<>'' THEN m.ORG_PREDM ELSE n.BRIEFORG END AS org,
                        CASE WHEN ISNULL(n.VID_DOC,'')<>'' THEN n.VID_DOC ELSE m.VID_DOC END AS op,
-                       o.MY_ORGANIZ AS org_type,m.TYPDOCM_PR AS kind,m.VOZVRAT_PR AS ret,m.KOLC_PREDM AS units
+                       o.MY_ORGANIZ AS org_type,m.TYPDOCM_PR AS kind,m.VOZVRAT_PR AS ret,m.KOLC_PREDM AS units,m.SUM_PREDM AS sale_amount
                   FROM dbo.SCL_MOVE m
                   JOIN dbo.SCL_NAKL n ON n.UNICUM_NUM=m.UNICUM_NUM AND n.TYPE_DOC=m.TYPDOCM_PR
                   LEFT JOIN dbo.SCL_ARTC a ON a.ID_SCLAD=m.ID_SCLAD AND a.COD_ARTIC=m.NAME_PREDM
@@ -43,7 +47,7 @@ public class FolioAssortmentSupplementDao {
                    AND m.TYPDOCM_PR IN ('Р','П') AND m.ID_SCLAD NOT IN (%s)
             ) t GROUP BY t.sku,t.org,t.op,t.org_type,t.kind,t.ret
             """.formatted(String.join(",", Collections.nCopies(published.size(),"?")));
-        Map<Key, BigDecimal> totals = new LinkedHashMap<>();
+        Map<Key, Totals> totals = new LinkedHashMap<>();
         jdbc.query(connection -> {
             var statement = connection.prepareStatement(sql);
             statement.setQueryTimeout(30);
@@ -60,12 +64,18 @@ public class FolioAssortmentSupplementDao {
             String sku=rs.getString("sku"), org=rs.getString("org");
             if (sku==null || sku.isBlank()) return;
             Key key=new Key(sku.trim(), org==null ? "" : org.trim());
-            totals.merge(key,"SALE".equals(movement.movementClass()) ? quantity : quantity.negate(),BigDecimal::add);
+            BigDecimal amount = rs.getBigDecimal("sale_amount");
+            if (amount == null) amount = BigDecimal.ZERO; // Match the movement snapshot decimal mapping.
+            boolean sale = "SALE".equals(movement.movementClass());
+            totals.merge(key, new Totals(sale ? quantity : quantity.negate(), sale ? amount : amount.negate()), Totals::add);
             if (totals.size()>50000) throw new IllegalStateException("Assortment supplement exceeds capacity");
         });
         List<Row> rows = new ArrayList<>();
-        totals.forEach((key,units) -> {
-            if (units.signum()!=0) rows.add(new Row(key.sku(),key.org(),units.stripTrailingZeros().toPlainString()));
+        totals.forEach((key,total) -> {
+            if (total.units().signum()!=0 || total.amount().signum()!=0) {
+                rows.add(new Row(key.sku(),key.org(),total.units().stripTrailingZeros().toPlainString(),
+                        total.amount().stripTrailingZeros().toPlainString()));
+            }
         });
         return rows;
     }

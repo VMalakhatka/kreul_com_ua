@@ -26,6 +26,7 @@ class FolioAssortmentControllerTest {
         verifyNoInteractions(dao);
         var response=controller.read(request,"fixture");
         assertNotNull(response.getBody());
+        assertEquals(1,response.getBody().turnoverVersion());
         assertEquals(List.of(1,7),response.getBody().publishedWarehouses());
         verify(dao).read(from,through,List.of(1,7));
     }

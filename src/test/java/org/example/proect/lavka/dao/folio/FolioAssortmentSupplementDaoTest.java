@@ -36,21 +36,22 @@ class FolioAssortmentSupplementDaoTest {
             verify(stmt).setInt(4, 7);
 
             RowCallbackHandler rows = call.getArgument(1);
-            rows.processRow(line("A", "BUYER", "Р", "*ПРЕДОПЛАТ", "3.75", false));
-            rows.processRow(line("A", "BUYER", "П", "*ВОЗВРАТ", "1.25", true));
-            rows.processRow(line("A", "SECOND", "П", "*ВОЗВРАТ", "1", true));
-            rows.processRow(line("A", "BUYER", "Р", "*ПЕРЕМЕЩЕНИЕ", "6", false));
-            rows.processRow(line("B", "BUYER", "Р", "*ПРЕДОПЛАТ", "4", false));
-            rows.processRow(line("B", "BUYER", "П", "*ВОЗВРАТ", "4", true));
+            rows.processRow(line("A", "BUYER", "Р", "*ПРЕДОПЛАТ", "3.75", "60", false));
+            rows.processRow(line("A", "BUYER", "П", "*ВОЗВРАТ", "1.25", "15", true));
+            rows.processRow(line("A", "SECOND", "П", "*ВОЗВРАТ", "1", "25", true));
+            rows.processRow(line("A", "BUYER", "Р", "*ПЕРЕМЕЩЕНИЕ", "6", "19", false));
+            rows.processRow(line("B", "BUYER", "Р", "*ПРЕДОПЛАТ", "4", "40", false));
+            rows.processRow(line("B", "BUYER", "П", "*ВОЗВРАТ", "4", "35", true));
             return null;
         }).when(jdbc).query(any(PreparedStatementCreator.class), any(RowCallbackHandler.class));
 
         var rows = new FolioAssortmentSupplementDao(jdbc).read(start, end, List.of(5, 7));
-        assertEquals(List.of(new FolioAssortmentSupplementDao.Row("A", "BUYER", "2.5"),
-                new FolioAssortmentSupplementDao.Row("A", "SECOND", "-1")), rows);
+        assertEquals(List.of(new FolioAssortmentSupplementDao.Row("A", "BUYER", "2.5", "45"),
+                new FolioAssortmentSupplementDao.Row("A", "SECOND", "-1", "-25"),
+                new FolioAssortmentSupplementDao.Row("B", "BUYER", "0", "5")), rows);
     }
 
-    private static ResultSet line(String sku, String org, String kind, String operation, String units, boolean returned)
+    private static ResultSet line(String sku, String org, String kind, String operation, String units, String amount, boolean returned)
             throws SQLException {
         var line = mock(ResultSet.class);
         when(line.getString("sku")).thenReturn(sku);
@@ -59,6 +60,7 @@ class FolioAssortmentSupplementDaoTest {
         when(line.getString("op")).thenReturn(operation);
         when(line.getString("org_type")).thenReturn("Д");
         when(line.getBigDecimal("units")).thenReturn(new BigDecimal(units));
+        when(line.getBigDecimal("sale_amount")).thenReturn(new BigDecimal(amount));
         when(line.getBoolean("ret")).thenReturn(returned);
         return line;
     }

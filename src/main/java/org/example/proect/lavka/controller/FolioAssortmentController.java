@@ -25,7 +25,7 @@ public class FolioAssortmentController {
 
     public record Request(String sourceDatabase, LocalDate from, LocalDate through, List<Integer> publishedWarehouses) {}
     public record Response(String sourceDatabase, LocalDate from, LocalDate through, List<Integer> publishedWarehouses,
-                           List<FolioAssortmentSupplementDao.Row> rows) {}
+                           int turnoverVersion, List<FolioAssortmentSupplementDao.Row> rows) {}
 
     @PostMapping("/supplement")
     public ResponseEntity<Response> read(@RequestBody Request request,
@@ -38,7 +38,7 @@ public class FolioAssortmentController {
                 || request.publishedWarehouses()==null || request.publishedWarehouses().isEmpty() || request.publishedWarehouses().size()>128
                 || request.publishedWarehouses().stream().anyMatch(id -> id==null || id<1)) return ResponseEntity.badRequest().build();
         var published=request.publishedWarehouses().stream().distinct().sorted().toList();
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new Response("Paint_Ua",request.from(),request.through(),published,
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new Response("Paint_Ua",request.from(),request.through(),published,1,
                 dao.read(request.from(),request.through(),published)));
     }
 }
