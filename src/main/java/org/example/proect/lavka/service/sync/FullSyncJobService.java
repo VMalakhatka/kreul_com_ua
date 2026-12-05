@@ -105,10 +105,10 @@ public class FullSyncJobService {
                     int size = Math.min(job.request.pageSizeWoo(), Math.max(1, job.request.limit() - job.processed));
                     result = sync.runDurableChunk(size, job.cursor, job.request.dryRun(), job.request.forceRefresh());
                 } catch (SyncOutcomeUnknownException e) {
-                    log.warn("Full sync {} requires review: {}", id, e.getMessage());
+                    recordDiagnostic(job, e, "WRITE_OUTCOME_UNKNOWN");
                     job.status = "OUTCOME_UNKNOWN"; job.error = e.getMessage(); store.save(job); return;
                 } catch (RuntimeException e) {
-                    log.warn("Full sync {} preparation failed: {}", id, e.getClass().getSimpleName());
+                    recordDiagnostic(job, e, "PREPARE_PRODUCT_BATCH");
                     job.status = "COMPLETED_WITH_ERRORS";
                     job.error = e instanceof FullSyncSku.Conflict ? e.getMessage() : "CHUNK_READ_OR_PREPARATION_FAILED";
                     job.errorCount++; job.inFlight = false; job.safeToRelease = true; store.save(job); return;
@@ -139,4 +139,12 @@ public class FullSyncJobService {
     }
     @PreDestroy
     public void close() { if (executor instanceof ExecutorService service) service.shutdown(); }
+
+    private static void recordDiagnostic(FullSyncJob job, RuntimeException e, String fallback) {
+        String detail = FullSyncDiagnostic.describe(job, e, fallback);
+        log.warn("Full sync {}: {}", job.request.jobId(), detail);
+        // Keep the stopping cause visible even when earlier item rejections filled the history.
+        if (job.errors.size() >= 50) job.errors.remove(job.errors.size() - 1);
+        job.errors.add(0, detail);
+    }
 }

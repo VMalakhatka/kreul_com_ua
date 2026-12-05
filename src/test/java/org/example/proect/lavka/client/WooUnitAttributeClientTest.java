@@ -63,7 +63,16 @@ class WooUnitAttributeClientTest {
                 .andRespond(withSuccess("{\"update\":[{\"id\":101},{\"id\":0,\"error\":{\"code\":\"lts_supplier_save_failed\",\"message\":\"private details\"}}]}",MediaType.APPLICATION_JSON));
         var result=client.upsertProductsBatch(Map.of("update",List.of(Map.of("id",101),Map.of("id",102))));
         assertThat(result.updatedCount()).isEqualTo(1);
-        assertThat(result.errors()).containsExactly("WOO_BATCH_ITEM_FAILED: update[1] lts_supplier_save_failed");
+        assertThat(result.errors()).containsExactly("WOO_BATCH_ITEM_FAILED: update[1] lts_supplier_save_failed productId=102");
+        server.verify();
+    }
+    @Test void rejectedCreationIdentifiesOnlyTheSkuAtTheFailedIndex() {
+        server.expect(requestTo(BASE+"/products/batch")).andRespond(withSuccess(
+                "{\"create\":[{\"id\":101},{\"error\":{\"code\":\"product_invalid_sku\",\"message\":\"private\"}}]}",
+                MediaType.APPLICATION_JSON));
+        var result=client.upsertProductsBatchOnce(Map.of("create", List.of(Map.of("sku","SET 7"),
+                Map.of("sku","SET 8","description","never log"))));
+        assertThat(result.errors()).containsExactly("WOO_BATCH_ITEM_FAILED: create[1] product_invalid_sku sku=SET 8");
         server.verify();
     }
     @Test void emptyBatchResponseIsNotSuccess() {

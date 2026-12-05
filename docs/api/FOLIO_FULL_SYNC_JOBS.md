@@ -134,6 +134,18 @@ not the recommended large-catalogue transport.
 
 ## Verification
 
+For a preparation failure, `error` retains its existing protocol code. The first
+entry in `errors` describes the attempted (1-based) chunk, its last confirmed
+cursor (`after`, **not** an offending SKU), the operation, exception type and,
+where available, application source location, SQLSTATE/vendor code or HTTP status.
+This entry is kept even if earlier item errors filled the bounded history. In
+Total Sync open the terminal log entry and its details; correlate the job UUID
+with the Java log if needed. No SQL text, request/response body or connection
+string is copied to WordPress. An explicit per-item rejection identifies the
+sent create SKU or update/delete product ID, not another item in the batch.
+Unknown write outcomes still require reconciliation; these diagnostics never
+advance a cursor or initiate a retry.
+
 `FullSyncJobServiceTest`, `SyncDurableChunkTest`, `FullSyncJobControllerTest`,
 `WooUnitAttributeClientTest` and existing full-card/unit/hash tests cover
 idempotency, safe recovery, auth, malformed receipts and non-retrying writes.

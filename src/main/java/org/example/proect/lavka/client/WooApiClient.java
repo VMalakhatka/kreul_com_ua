@@ -146,7 +146,8 @@ public class WooApiClient {
         payload.setParent(parentId == null ? 0L : parentId);
         if (singleAttemptWrites.get()) {
             try { return restTemplate.postForObject(url, payload, WooCategory.class); }
-            catch (RuntimeException e) { throw new org.example.proect.lavka.service.sync.SyncOutcomeUnknownException(); }
+            catch (RuntimeException e) { throw new org.example.proect.lavka.service.sync.SyncOutcomeUnknownException(
+                    org.example.proect.lavka.service.sync.FullSyncDiagnostic.Stage.CREATE_WOO_CATEGORY, e); }
         }
         return rex.execUnsafe("woo.createCategory", () ->
                 restTemplate.postForObject(url, payload, WooCategory.class)
@@ -382,9 +383,17 @@ public class WooApiClient {
                 if (received.get(i) instanceof Map<?, ?> row && row.get("error") instanceof Map<?, ?> error
                         && error.get("code") instanceof String value && value.matches("[A-Za-z0-9_-]{1,100}")) code = value;
                 errors.add(("INVALID_RESULT".equals(code) ? "WOO_BATCH_RESPONSE_INVALID: " : "WOO_BATCH_ITEM_FAILED: ")
-                        + section + "[" + i + "] " + code);
+                        + section + "[" + i + "] " + code
+                        + ("INVALID_RESULT".equals(code) ? "" : rejectedItem(sent.get(i))));
             }
         }
         return count;
+    }
+
+    private static String rejectedItem(Object sent) {
+        if (!(sent instanceof Map<?, ?> item)) return "";
+        if (item.get("sku") instanceof String sku && !sku.isBlank())
+            return " sku=" + org.example.proect.lavka.service.sync.FullSyncDiagnostic.safeSku(sku);
+        return item.get("id") instanceof Number id ? " productId=" + id.longValue() : "";
     }
 }

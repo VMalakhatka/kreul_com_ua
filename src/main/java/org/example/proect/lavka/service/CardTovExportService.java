@@ -16,6 +16,8 @@ import org.slf4j.MarkerFactory;
 
 import org.example.proect.lavka.utils.FullSyncHash;
 import org.example.proect.lavka.utils.FullSyncSku;
+import org.example.proect.lavka.dto.SeenItem;
+import org.example.proect.lavka.service.sync.FullSyncDiagnostic;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -473,7 +475,7 @@ public class CardTovExportService {
         var wanted = skus.stream().map(FullSyncSku::key).collect(Collectors.toSet());
         Map<String, Long> ids = new HashMap<>();
         Set<String> occupied = new HashSet<>();
-        for (var row : wpProductDao.findFullSyncSkuAliases(compactKeys(wanted))) {
+        for (var row : wooAliases(wanted)) {
             String key = FullSyncSku.key(row.sku());
             occupied.add(FullSyncSku.compact(key));
             if (wanted.contains(key)) registerWooId(ids, key, row.postId());
@@ -499,7 +501,7 @@ public class CardTovExportService {
         var pending = new HashSet<>(skus);
         var confirmed = new HashSet<String>();
         Map<String,Long> idsByCompact = new HashMap<>();
-        for (var row : wpProductDao.findFullSyncSkuAliases(compactKeys(skus))) {
+        for (var row : wooAliases(skus)) {
             if (!pending.contains(row.sku()) || row.postId() == null || row.postId() <= 0
                     || !row.postId().equals(expectedIds.get(row.sku()))) {
                 throw new FullSyncSku.Conflict("FULL_SYNC_DELETE_BLOCKED", row.sku());
@@ -509,5 +511,10 @@ public class CardTovExportService {
         }
         pending.removeAll(confirmed);
         if (!pending.isEmpty()) throw new FullSyncSku.Conflict("FULL_SYNC_DELETE_BLOCKED", pending.iterator().next());
+    }
+
+    private List<SeenItem> wooAliases(Collection<String> skus) {
+        return FullSyncDiagnostic.at(FullSyncDiagnostic.Stage.READ_WOO_SKU_ALIASES,
+                () -> wpProductDao.findFullSyncSkuAliases(compactKeys(skus)));
     }
 }

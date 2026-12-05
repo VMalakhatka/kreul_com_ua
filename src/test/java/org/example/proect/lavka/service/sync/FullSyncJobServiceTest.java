@@ -34,6 +34,35 @@ class FullSyncJobServiceTest {
     }
     FullSyncJob saved() { return persisted.get(request.jobId()); }
 
+    @Test void catalogSqlFailureSurvivesPersistenceEvenWithFullErrorHistory() {
+        var job = new FullSyncJob(request); job.chunks = 23; job.cursor = "DR-DU425R";
+        job.errors.addAll(Collections.nCopies(50,"earlier")); store.insert(job);
+        var sql = new java.sql.SQLException("private connection and query", "HY000", 1270);
+        when(sync.runDurableChunk(anyInt(),any(),anyBoolean(),anyBoolean())).thenAnswer(i ->
+                FullSyncDiagnostic.at(FullSyncDiagnostic.Stage.COMPARE_CATALOG, () ->
+                        FullSyncDiagnostic.at(FullSyncDiagnostic.Stage.READ_WOO_SKU_ALIASES, () -> {
+                            throw new org.springframework.jdbc.UncategorizedSQLException("read", "private SQL", sql);
+                        })));
+        jobs.recover(); queue.remove().run();
+        assertThat(saved().error).isEqualTo("CHUNK_READ_OR_PREPARATION_FAILED");
+        assertThat(saved().errors).hasSize(50);
+        assertThat(saved().errors.get(0)).contains("chunk=24 after=DR-DU425R stage=READ_WOO_SKU_ALIASES",
+                "SQLSTATE=HY000 vendorCode=1270 reason=SQL_COLLATION_MISMATCH").doesNotContain("private");
+        assertThat(saved().view().get("errors")).isEqualTo(saved().errors);
+        assertThat(saved().chunks).isEqualTo(23);
+        assertThat(saved().safeToRelease).isTrue();
+    }
+
+    @Test void httpReadFailureReportsStatusButNotEndpointOrBody() {
+        var ex = new org.springframework.web.client.HttpClientErrorException(
+                org.springframework.http.HttpStatus.FORBIDDEN, "private endpoint");
+        when(sync.runDurableChunk(anyInt(),any(),anyBoolean(),anyBoolean())).thenAnswer(i ->
+                FullSyncDiagnostic.at(FullSyncDiagnostic.Stage.READ_WOO_ATTRIBUTES, () -> { throw ex; }));
+        jobs.start(request); queue.remove().run();
+        assertThat(saved().errors.get(0)).contains("stage=READ_WOO_ATTRIBUTES", "http=403")
+                .doesNotContain("private endpoint");
+    }
+
     @Test void skuConflictRecordsArticleAndReleasesTheFinishedJob() {
         when(sync.runDurableChunk(50,"!",false,false)).thenThrow(
                 new org.example.proect.lavka.utils.FullSyncSku.Conflict("FULL_SYNC_DELETE_BLOCKED","SET  7"));
@@ -75,9 +104,12 @@ class FullSyncJobServiceTest {
                 .hasMessage("FULL_SYNC_ALREADY_ACTIVE");
     }
     @Test void transportFailureDuringWriteHoldsLockAndNeverReplays() {
-        when(sync.runDurableChunk(anyInt(),any(),anyBoolean(),anyBoolean())).thenThrow(new SyncOutcomeUnknownException());
+        when(sync.runDurableChunk(anyInt(),any(),anyBoolean(),anyBoolean())).thenThrow(new SyncOutcomeUnknownException(
+                FullSyncDiagnostic.Stage.WRITE_WOO_PRODUCTS, new java.net.SocketTimeoutException("private URL")));
         jobs.start(request); queue.remove().run(); jobs.status(request.jobId()); jobs.start(request);
         assertThat(saved().status).isEqualTo("OUTCOME_UNKNOWN"); assertThat(saved().safeToRelease).isFalse();
+        assertThat(saved().errors.get(0)).contains("stage=WRITE_WOO_PRODUCTS", "exception=SocketTimeoutException")
+                .doesNotContain("private URL");
         assertThat(saved().cursor).isEqualTo("!"); assertThat(queue).isEmpty();
         verify(sync,times(1)).runDurableChunk(anyInt(),any(),anyBoolean(),anyBoolean());
     }

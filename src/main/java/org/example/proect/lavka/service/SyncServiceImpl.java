@@ -13,6 +13,8 @@ import org.example.proect.lavka.dto.CardTovExportOutDto;
 import org.example.proect.lavka.dto.SeenItem;
 import org.example.proect.lavka.dto.sync.SyncRunResponse;
 import org.example.proect.lavka.utils.FullSyncSku;
+import static org.example.proect.lavka.service.sync.FullSyncDiagnostic.at;
+import static org.example.proect.lavka.service.sync.FullSyncDiagnostic.Stage.*;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
@@ -41,15 +43,18 @@ public class SyncServiceImpl implements SyncService {
     public org.example.proect.lavka.dto.sync.SyncChunkResult runDurableChunk(
             int size, String after, boolean dry, boolean force) {
         if (size < 1 || size > 100) throw new IllegalArgumentException("INVALID_CHUNK_SIZE");
-        List<SeenItem> raw = wpProductDao.collectSeenWindow(size + 1, after);
+        List<SeenItem> raw = at(READ_WOO_WINDOW, () -> wpProductDao.collectSeenWindow(size + 1, after));
         Map<String, Long> updateIdsBySku = indexWooUpdateIds(raw);
         List<SeenItem> seen = raw.stream().limit(size).toList();
-        wooApiClient.requireFullSyncSupplierSupport();
-        long unitId = wooApiClient.requireUnitAttributeId();
-        Map<Long, List<Map<String, Object>>> attributes = wooApiClient.readProductAttributes(
-                seen.stream().map(SeenItem::postId).toList());
-        var diff = wooApiClient.withoutWriteRetries(() -> cardTovExportService.diffPage(after, size, seen.stream()
-                .map(s -> new CardTovExportService.ItemHash(s.sku(), s.hash() == null ? "" : s.hash())).toList(), force));
+        long unitId = at(CHECK_WOO_SCHEMA, () -> {
+            wooApiClient.requireFullSyncSupplierSupport();
+            return wooApiClient.requireUnitAttributeId();
+        });
+        var attributes = at(READ_WOO_ATTRIBUTES, () -> wooApiClient.readProductAttributes(
+                seen.stream().map(SeenItem::postId).toList()));
+        var diff = at(COMPARE_CATALOG, () -> wooApiClient.withoutWriteRetries(() ->
+                cardTovExportService.diffPage(after, size, seen.stream()
+                .map(s -> new CardTovExportService.ItemHash(s.sku(), s.hash() == null ? "" : s.hash())).toList(), force)));
         List<CardTovExportOutDto> updates = nzList(diff.toUpdateFull());
         List<CardTovExportOutDto> creates = nzList(diff.toCreateFull());
         List<String> deletes = nzList(diff.toDelete());
@@ -65,9 +70,10 @@ public class SyncServiceImpl implements SyncService {
             if (id == null) throw new IllegalStateException("WOO_PRODUCT_MATCH_MISSING");
             ids.put(update.sku(), id);
         }
-        Map<String, Object> payload = buildWooBatchPayload(updates, creates, deletes, ids, updateIdsBySku, attributes, unitId);
+        Map<String, Object> payload = at(BUILD_WOO_BATCH, () ->
+                buildWooBatchPayload(updates, creates, deletes, ids, updateIdsBySku, attributes, unitId));
         if (!force) {
-            var unitUpdates = unitOnlyUpdates(seen, updates, deletes, attributes, unitId);
+            var unitUpdates = at(READ_UNIT_BACKFILL, () -> unitOnlyUpdates(seen, updates, deletes, attributes, unitId));
             if (!unitUpdates.isEmpty()) {
                 @SuppressWarnings("unchecked")
                 var merged = new ArrayList<>((List<Map<String, Object>>)payload.getOrDefault("update", List.of()));
@@ -87,11 +93,13 @@ public class SyncServiceImpl implements SyncService {
             try {
                 var result = wooApiClient.upsertProductsBatchOnce(part);
                 if (result.errors().stream().anyMatch(e -> e.startsWith("WOO_BATCH_RESPONSE")))
-                    throw new org.example.proect.lavka.service.sync.SyncOutcomeUnknownException();
+                    throw new org.example.proect.lavka.service.sync.SyncOutcomeUnknownException(READ_BATCH_RECEIPT, null);
                 created += result.createdCount(); updated += result.updatedCount(); drafted += result.deletedCount();
                 errors.addAll(result.errors());
+            } catch (org.example.proect.lavka.service.sync.SyncOutcomeUnknownException e) {
+                throw e;
             } catch (RuntimeException e) {
-                throw new org.example.proect.lavka.service.sync.SyncOutcomeUnknownException();
+                throw new org.example.proect.lavka.service.sync.SyncOutcomeUnknownException(WRITE_WOO_PRODUCTS, e);
             }
         }
         if (!dry) {
@@ -100,7 +108,7 @@ public class SyncServiceImpl implements SyncService {
             creates.forEach(d -> collectCategoryDesc(descriptions, d.groupId(), d.grDescr()));
             if (!descriptions.isEmpty()) {
                 try { lavkaLocationsClient.pushCategoryDescriptionsBatchOnce(descriptions); }
-                catch (RuntimeException e) { throw new org.example.proect.lavka.service.sync.SyncOutcomeUnknownException(); }
+                catch (RuntimeException e) { throw new org.example.proect.lavka.service.sync.SyncOutcomeUnknownException(WRITE_CATEGORY_DESCRIPTIONS, e); }
             }
         }
         // An empty Woo window still needs the Folio tail, including a completely empty Woo catalogue.
