@@ -36,6 +36,8 @@ public class FolioAccountDao {
         return count != null && count > 0;
     }
 
+    // Paint_Ua uses varchar keys and SQL_Ukrainian_CP1251_CI_AS. The converted parameter
+    // permits an index seek. Comparing the original also rejects truncation and lossy conversion.
     public Optional<StockRow> findStock(String sku, int warehouseId) {
         try {
             return Optional.ofNullable(jdbc.queryForObject("""
@@ -43,7 +45,7 @@ public class FolioAccountDao {
                            CENA_ARTIC, CENA_VALT, COD_VALT,
                            BALL1, BALL2, BALL3, BALL4, BALL5
                     FROM dbo.SCL_ARTC
-                    WHERE COD_ARTIC = ?
+                    WHERE COD_ARTIC = CONVERT(varchar(20), ?) AND COD_ARTIC = ?
                       AND ID_SCLAD = ?
                     """, (rs, i) -> new StockRow(
                     rs.getString("COD_ARTIC").stripTrailing(),
@@ -58,7 +60,7 @@ public class FolioAccountDao {
                     rs.getBigDecimal("BALL3"),
                     rs.getBigDecimal("BALL4"),
                     rs.getBigDecimal("BALL5")
-            ), sku, warehouseId));
+            ), sku, sku, warehouseId));
         } catch (EmptyResultDataAccessException e) {
             return Optional.empty();
         }
@@ -71,7 +73,7 @@ public class FolioAccountDao {
                            CENA_ARTIC, CENA_VALT, COD_VALT,
                            BALL1, BALL2, BALL3, BALL4, BALL5
                     FROM dbo.SCL_ARTC WITH (UPDLOCK, HOLDLOCK)
-                    WHERE COD_ARTIC = ?
+                    WHERE COD_ARTIC = CONVERT(varchar(20), ?) AND COD_ARTIC = ?
                       AND ID_SCLAD = ?
                     """, (rs, i) -> new StockRow(
                     rs.getString("COD_ARTIC").stripTrailing(),
@@ -86,7 +88,7 @@ public class FolioAccountDao {
                     rs.getBigDecimal("BALL3"),
                     rs.getBigDecimal("BALL4"),
                     rs.getBigDecimal("BALL5")
-            ), sku, warehouseId));
+            ), sku, sku, warehouseId));
         } catch (EmptyResultDataAccessException e) {
             return Optional.empty();
         }
@@ -97,8 +99,8 @@ public class FolioAccountDao {
             return Optional.ofNullable(jdbc.queryForObject("""
                     SELECT UNICUM_NUM
                     FROM dbo.LAVKA_FOLIO_ACCOUNT_REQUESTS WITH (UPDLOCK, HOLDLOCK)
-                    WHERE EXTERNAL_REQUEST_ID = ?
-                    """, Long.class, externalRequestId));
+                    WHERE EXTERNAL_REQUEST_ID = CONVERT(varchar(64), ?) AND EXTERNAL_REQUEST_ID = ?
+                    """, Long.class, externalRequestId, externalRequestId));
         } catch (EmptyResultDataAccessException e) {
             return Optional.empty();
         }
@@ -343,27 +345,28 @@ public class FolioAccountDao {
         return jdbc.update("""
                 UPDATE dbo.SCL_ARTC
                 SET REZ_KOLCH = REZ_KOLCH - ?
-                WHERE COD_ARTIC = ?
+                WHERE COD_ARTIC = CONVERT(varchar(20), ?) AND COD_ARTIC = ?
                   AND ID_SCLAD = ?
                   AND REZ_KOLCH >= ?
-                """, quantity, sku, warehouseId, quantity);
+                """, quantity, sku, sku, warehouseId, quantity);
     }
 
     /** Caller holds all pool rows with UPDLOCK/HOLDLOCK. Physical stock is unchanged. */
     public int reserveUsingPool(String sku, int target, BigDecimal quantity, BigDecimal otherFree) {
         return jdbc.update("""
                 UPDATE dbo.SCL_ARTC SET REZ_KOLCH = REZ_KOLCH - ?
-                WHERE COD_ARTIC = ? AND ID_SCLAD = ? AND REZ_KOLCH + ? >= ?
-                """, quantity, sku, target, otherFree, quantity);
+                WHERE COD_ARTIC = CONVERT(varchar(20), ?) AND COD_ARTIC = ?
+                  AND ID_SCLAD = ? AND REZ_KOLCH + ? >= ?
+                """, quantity, sku, sku, target, otherFree, quantity);
     }
 
     public void release(String sku, int warehouseId, BigDecimal quantity) {
         jdbc.update("""
                 UPDATE dbo.SCL_ARTC
                 SET REZ_KOLCH = REZ_KOLCH + ?
-                WHERE COD_ARTIC = ?
+                WHERE COD_ARTIC = CONVERT(varchar(20), ?) AND COD_ARTIC = ?
                   AND ID_SCLAD = ?
-                """, quantity, sku, warehouseId);
+                """, quantity, sku, sku, warehouseId);
     }
 
     public Optional<MoveRow> lockLine(long documentId, long recno) {

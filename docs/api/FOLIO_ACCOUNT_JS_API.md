@@ -692,6 +692,14 @@ configuration: 503; missing/wrong supplied token: 401). WordPress additionally
 requires `manage_woocommerce` and its manager nonce. Never expose the token or
 this operation to customer forms. The ordinary `/order-accounts` route is unchanged.
 
+SQL Server 2000 stores the stock key as `varchar(20)` and the operation key as
+`varchar(64)`. In Paint_Ua a Unicode comparison alone scans the index, including
+when checking a single SKU under `UPDLOCK, HOLDLOCK`. Stock reads, reserve
+updates and request lookups use a parameter converted to the column type for
+the seek and also compare the original input to preserve exact matching. If SQL
+Server chooses the order as a deadlock victim, the transaction rolls back. The
+manager can retry the same draft after verifying the rollback in the workspace.
+
 Request wrapper:
 
 ```json
