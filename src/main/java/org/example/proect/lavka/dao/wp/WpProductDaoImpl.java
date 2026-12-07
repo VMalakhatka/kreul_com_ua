@@ -189,12 +189,12 @@ public class WpProductDaoImpl extends AbstractRetryingDao implements WpProductDa
     @Override
     public List<SeenItem> findFullSyncSkuAliases(Collection<String> compactKeys) {
         if (compactKeys.isEmpty()) return List.of();
-        // Includes variations and cards outside the current Woo window. Use UTF-8 for NBSP.
+        // A charset-introduced NBSP literal defers to the SKU column's collation; CONVERT does not.
         return wpNamedJdbc.query("""
                 SELECT m.meta_value, m.post_id FROM wp_postmeta m
                 JOIN wp_posts p ON p.ID = m.post_id AND p.post_type IN ('product', 'product_variation')
                 WHERE m.meta_key = '_sku' AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(m.meta_value, ' ', ''),
-                    CONVERT(0xC2A0 USING utf8mb4), ''), CHAR(9), ''), CHAR(13), ''), CHAR(10), '') IN (:keys)
+                    _utf8mb4 X'C2A0', ''), CHAR(9), ''), CHAR(13), ''), CHAR(10), '') IN (:keys)
                 """, Map.of("keys", compactKeys), (rs, n) -> new SeenItem(rs.getString(1), null, rs.getLong(2)));
     }
 

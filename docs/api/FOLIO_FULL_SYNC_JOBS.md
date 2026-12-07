@@ -100,6 +100,13 @@ there is no fallback to trash by SKU. A conflict stops the affected batch before
 inspect the reported SKU (`FULL_SYNC_SKU_AMBIGUOUS` / `FULL_SYNC_DELETE_BLOCKED`).
 No data migration or restoration of previously deleted Woo IDs is performed.
 
+If a job reports `READ_WOO_SKU_ALIASES` and MariaDB error 1270, check that
+the Java query uses a UTF-8 NBSP literal rather than `CONVERT`. The latter
+can conflict with the SKU column's collation inside `REPLACE` when the JDBC
+connection uses a different collation. The fix requires no schema or SKU edits.
+The regression test `FullSyncSkuAliasesMariaDbTest` uses temporary tables on
+the same opt-in loopback database as `FullSyncJobMariaDbTest`.
+
 ## Rollout and Recovery
 
 1. Obtain deployment approval and ensure old synchronous Java full sync has
