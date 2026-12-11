@@ -19,6 +19,9 @@ public final class FullSyncHash {
         ObjectNode payload = JSON.valueToTree(card);
         payload.remove("hash");
         payload.put("_hashSchema", "full-card-v2");
+        if (card.weight() != null || card.length() != null || card.width() != null || card.height() != null) {
+            payload.put("_measurementSchema", "folio-g-mm-v1");
+        }
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(JSON.writeValueAsBytes(payload)));

@@ -60,6 +60,16 @@ class FullSyncHashTest {
         assertThat(FullSyncHash.calculate(change(card(), "hash", null))).isEqualTo(hash);
     }
 
+    @Test void onlyCardsWithSourceMeasurementsInvalidateTheirOldV2Hash() throws Exception {
+        assertThat(FullSyncHash.calculate(card()))
+                .isNotEqualTo("e67cda2f6e4a99657d1e6d8cefad39e6d2a0e9a657ef0421504a726a4a757c36");
+        var noMeasures = card();
+        for (String field : List.of("weight", "length", "width", "height"))
+            noMeasures = change(noMeasures, field, null);
+        assertThat(FullSyncHash.calculate(noMeasures))
+                .isEqualTo("40434a2450d28688f7b999047d81175f9616a8dcf9321f79c3cc9317ddc8fa7f");
+    }
+
     @Test void separatorsNullsAndWhitespaceCannotHideAChange() throws Exception {
         var a = change(change(card(), "description", "one|two"), "razmIzmer", "three");
         var b = change(change(card(), "description", "one"), "razmIzmer", "two|three");

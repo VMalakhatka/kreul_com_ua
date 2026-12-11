@@ -52,9 +52,9 @@ class SyncServiceUnitAttributeTest {
         assertThat(attrs(product).get(2)).containsEntry("id",UNIT).containsEntry("options",List.of(unit))
                 .containsEntry("visible",true).containsEntry("variation",false).containsEntry("position",9);
         assertThat(product).containsEntry("id",100L).containsEntry("name","Test product")
-                .containsEntry("weight","2.0").containsEntry("description","source description")
+                .doesNotContainKeys("weight","dimensions").containsEntry("description","source description")
                 .containsEntry("status","publish").containsEntry("catalog_visibility","visible")
-                .containsEntry("dimensions",Map.of("length","1.0","width","3.0","height","4.0"))
+                .containsEntry("lavka_folio_measurements",Map.of("weight",2d,"length",1d,"width",3d,"height",4d))
                 .containsEntry("categories",List.of(Map.of("id",12L)));
         assertThat(product.get("meta_data")).isEqualTo(List.of(
                 Map.of("key","_ms_hash","value","same-hash"),Map.of("key","_wc_gtin_code","value","12345"),
@@ -68,6 +68,8 @@ class SyncServiceUnitAttributeTest {
         service.runOneBatch(10,200,null,false);
         var product=posted("create");
         assertThat(product).containsEntry("sku","KR-49602").doesNotContainKey("id");
+        assertThat(product).doesNotContainKeys("weight","dimensions")
+                .containsEntry("lavka_folio_measurements",Map.of("weight",2d,"length",1d,"width",3d,"height",4d));
         assertThat(attrs(product)).hasSize(1);
         assertThat(attrs(product).get(0)).containsEntry("id",UNIT).containsEntry("options",List.of("125мл"));
         assertThat((List<?>)product.get("meta_data")).anyMatch(v -> v.equals(Map.of("key","_edin_izmer","value","125мл")));

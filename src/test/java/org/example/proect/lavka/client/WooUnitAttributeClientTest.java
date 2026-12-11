@@ -53,9 +53,18 @@ class WooUnitAttributeClientTest {
         assertThatThrownBy(client::requireFullSyncSupplierSupport).hasMessageContaining("WOO_FULL_SYNC_SUPPLIER_UNSUPPORTED");
         server.verify();
     }
-    @Test void acceptsSupplierContract() {
+    @Test void rejectsOldSupplierOnlyContractBeforeWriting() {
         server.expect(requestTo(BASE+"/products")).andExpect(method(HttpMethod.OPTIONS))
                 .andRespond(withSuccess("{\"schema\":{\"properties\":{\"lavka_supplier\":{\"type\":\"string\",\"x-lavka-full-sync-supplier\":true}}}}",MediaType.APPLICATION_JSON));
+        assertThatThrownBy(client::requireFullSyncSupplierSupport).hasMessageContaining("WOO_FULL_SYNC_MEASUREMENTS_UNSUPPORTED");
+        server.verify();
+    }
+    @Test void acceptsFullProductContract() {
+        server.expect(requestTo(BASE+"/products")).andExpect(method(HttpMethod.OPTIONS))
+                .andRespond(withSuccess("""
+                        {"schema":{"properties":{"lavka_supplier":{"type":"string","x-lavka-full-sync-supplier":true},
+                        "lavka_folio_measurements":{"type":"object","x-lavka-units":"g-mm"}}}}
+                        """,MediaType.APPLICATION_JSON));
         client.requireFullSyncSupplierSupport(); server.verify();
     }
     @Test void http200SupplierErrorIsNotCountedAsSuccessOrRetried() {

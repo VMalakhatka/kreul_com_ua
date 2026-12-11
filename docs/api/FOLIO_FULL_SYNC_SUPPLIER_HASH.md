@@ -29,6 +29,20 @@ the pre-existing category-mapping behavior of export/diff is unchanged.
 
 ## Hash
 
+Folio shipping fields are grams (weight) and millimetres (length, width, height).
+Page/diff DTOs keep source units. Java sends an explicit `lavka_folio_measurements`
+object rather than Woo's native unit-dependent fields. OPTIONS must advertise
+`x-lavka-units: g-mm` on this object, otherwise Java stops before writing.
+Woo converts once into the configured store units. Sale unit, fill volume and
+packaging descriptions are independent of these four shipping fields.
+
+With any non-null source measurement the v2 hash also includes
+`_measurementSchema: folio-g-mm-v1`. Existing measured cards are selected by
+the ordinary full sync; all-null cards keep their previous hash. No blanket
+database conversion. Deploy the Woo and carrier plugins first, then Java, while
+no full sync is active. Check a completed pass from the beginning. On changing
+Woo's store units later, plan a refresh: the source hash does not track store options.
+
 `FullSyncHash` replaces the delimiter-joined payload with deterministic,
 alphabetically ordered JSON of the complete exported DTO, excluding only `hash`,
 and adds `_hashSchema: full-card-v2` before SHA-256. The stored `_ms_hash` remains

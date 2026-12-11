@@ -253,7 +253,7 @@ public class WooApiClient {
         }
     }
 
-    /** Fail before diff/category writes if the target cannot persist the supplier field. */
+    /** Fail before diff/category writes if Woo cannot persist the full Folio card. */
     public void requireFullSyncSupplierSupport() {
         Map<?, ?> schema = rex.execSafe("woo.fullSyncSchema", () -> restTemplate.exchange(
                 props.getBaseUrl() + "/products", org.springframework.http.HttpMethod.OPTIONS,
@@ -264,6 +264,10 @@ public class WooApiClient {
                 || !"string".equals(field.get("type"))
                 || !Boolean.TRUE.equals(field.get("x-lavka-full-sync-supplier"))) {
             throw new IllegalStateException("WOO_FULL_SYNC_SUPPLIER_UNSUPPORTED: deploy Lavka Total Sync first");
+        }
+        if (!(properties.get("lavka_folio_measurements") instanceof Map<?, ?> measurements)
+                || !"object".equals(measurements.get("type")) || !"g-mm".equals(measurements.get("x-lavka-units"))) {
+            throw new IllegalStateException("WOO_FULL_SYNC_MEASUREMENTS_UNSUPPORTED");
         }
     }
 

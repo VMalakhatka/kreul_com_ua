@@ -2,7 +2,8 @@
 
 Contract v1, implementation verified locally 2026-10-23. Production deployment is
 a separate operation. This replaces the WordPress full-catalogue HTTP wait; stock,
-prices, supplier visibility settings and the full-card v2 hash are unchanged.
+prices and supplier visibility settings are unchanged. See the [full-card hash and
+shipping measurement contract](FOLIO_FULL_SYNC_SUPPLIER_HASH.md).
 
 ## API and Storage
 

@@ -590,19 +590,13 @@ public class SyncServiceImpl implements SyncService {
                     srcStatus != null && srcStatus.intValue() == 1 ? "visible" : "hidden");
         }
 
-        // Вес
-        if (dto.weight() != null) {
-            m.put("weight", dto.weight().toString());
-        }
-
-        // Габариты (length/width/height)
-        java.util.Map<String,Object> dims = new java.util.HashMap<>();
-        if (dto.length() != null) dims.put("length", dto.length().toString());
-        if (dto.width()  != null) dims.put("width",  dto.width().toString());
-        if (dto.height() != null) dims.put("height", dto.height().toString());
-        if (!dims.isEmpty()) {
-            m.put("dimensions", dims);
-        }
+        // Woo's standard fields use target-store units. Send the original g/mm separately.
+        Map<String,Double> measurements = new LinkedHashMap<>();
+        if (dto.weight() != null) measurements.put("weight", dto.weight());
+        if (dto.length() != null) measurements.put("length", dto.length());
+        if (dto.width() != null) measurements.put("width", dto.width());
+        if (dto.height() != null) measurements.put("height", dto.height());
+        if (!measurements.isEmpty()) m.put("lavka_folio_measurements", measurements);
 
         // Категория
         if (dto.groupId() != null && dto.groupId() > 0) {
