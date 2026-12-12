@@ -526,6 +526,26 @@ class FolioProductAnalyticsServiceTest {
     }
 
     @Test
+    void oneOffModeIsValidatedAndReturnedForEveryPage() throws Exception {
+        var dao = mock(FolioProductAnalyticsDao.class);
+        when(dao.activeGenerations("Paint_Ua", List.of(1, 5))).thenReturn(generations(7));
+        MetricRow metric = metrics("1", "10", "1", "20", "10", "10", "10");
+        when(dao.query(any())).thenReturn(new QueryResult(new TotalRow(0, 0, metric), List.of(), List.of(), List.of()));
+        var service = new FolioProductAnalyticsService(dao);
+        var mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+        for (String mode : List.of("INCLUDE", "EXCLUDE")) {
+            var calculation = new FolioProductAnalyticsQueryRequest.Calculation("GROSS_PROFIT", true,
+                    null, null, null, null, List.of(), mode);
+            var result = service.query(request(null, calculation));
+            assertThat(mapper.valueToTree(result).at("/appliedFilters/calculation/oneOffSales").asText()).isEqualTo(mode);
+        }
+        var invalid = new FolioProductAnalyticsQueryRequest.Calculation("GROSS_PROFIT", true,
+                null, null, null, null, List.of(), "UNKNOWN");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.query(request(null, invalid)))
+                .hasMessageContaining("oneOffSales");
+    }
+
+    @Test
     void groupResponseExposesAlignedDemandEstimate() throws Exception {
         FolioProductAnalyticsDao dao = mock(FolioProductAnalyticsDao.class);
         when(dao.activeGenerations("Paint_Ua", List.of(1, 5))).thenReturn(generations(7));

@@ -309,7 +309,8 @@ public class FolioProductAnalyticsDao {
                 + "AND m.document_date>=a.month_start AND m.document_date<DATE_ADD(a.month_start, INTERVAL 1 MONTH) "
                 + "WHERE " + parts.movementWhere
                 + " AND m.warehouse_id IN (:demandMembers) AND m.sku IN (:demandSkus) "
-                + "AND " + planningDemandPredicate(spec) + " "
+                + "AND (" + planningDemandPredicate(spec)
+                + ("INCLUDE".equals(spec.oneOffSales()) ? " OR " + ONE_OFF_SALE : "") + ") "
                 + "AND (a.available_mask & (1 << (DAYOFMONTH(m.document_date)-1)))<>0 GROUP BY m.sku";
         Map<String, BigDecimal> result = new LinkedHashMap<>();
         named.query(sql, parts.parameters, (org.springframework.jdbc.core.RowCallbackHandler) rs ->
@@ -553,6 +554,9 @@ public class FolioProductAnalyticsDao {
         if (!excludes.isEmpty()) current.add("NOT (" + String.join(" OR ", excludes) + ")");
     }
 
+    // A one-off receipt, reservation or non-accounted document is never a sale.
+    private static final String ONE_OFF_SALE = "(m.demand_mode='ONE_OFF_ORDER' AND m.affects_financial_sales=1)";
+
     private static SqlParts sqlParts(QuerySpec spec) {
         MapSqlParameterSource params = new MapSqlParameterSource()
                 .addValue("db", spec.sourceDatabase())
@@ -598,11 +602,20 @@ public class FolioProductAnalyticsDao {
         addSelection(current, params, spec.productSelections().get("barcodes"),
                 "barcodes", List.of("c.primary_barcode"));
 
+        // An explicit choice overrides only the two legacy ways to exclude one-off sales.
+        // Date, document, customer, warehouse and other restrictions still apply to every row.
+        List<String> operationFilters = new ArrayList<>();
         for (Map.Entry<String, Selection> entry : spec.movementSelections().entrySet()) {
             String column = MOVEMENT_COLUMNS.get(entry.getKey());
-            if (column != null) addSelection(movement, params, entry.getValue(),
+            boolean operation = "operationKinds".equals(entry.getKey()) || "demandModes".equals(entry.getKey());
+            if (column != null) addSelection(operation ? operationFilters : movement, params, entry.getValue(),
                     entry.getKey(), List.of("m." + column));
         }
+        if (!operationFilters.isEmpty()) {
+            String base = String.join(" AND ", operationFilters);
+            movement.add("INCLUDE".equals(spec.oneOffSales()) ? "((" + base + ") OR " + ONE_OFF_SALE + ")" : base);
+        }
+        if ("EXCLUDE".equals(spec.oneOffSales())) movement.add("NOT " + ONE_OFF_SALE);
 
         String flow = "SELECT m.source_database,m.warehouse_id,m.sku,"
                 + "SUM(CASE WHEN m.affects_stock=1 AND m.stock_direction='OUT' THEN m.quantity ELSE 0 END) expense_quantity,"
@@ -614,9 +627,9 @@ public class FolioProductAnalyticsDao {
                 + "SUM(CASE WHEN " + planningDemandPredicate(spec) + " THEN m.quantity ELSE 0 END) regular_sold_units,"
                 + "SUM(CASE WHEN m.affects_planning_demand=1 THEN m.sale_amount ELSE 0 END) regular_revenue,"
                 + "SUM(CASE WHEN m.affects_planning_demand=1 THEN m.accounting_value ELSE 0 END) regular_cogs,"
-                + "SUM(CASE WHEN m.demand_mode='ONE_OFF_ORDER' AND m.affects_financial_sales=1 THEN m.quantity ELSE 0 END) one_off_sold_units,"
-                + "SUM(CASE WHEN m.demand_mode='ONE_OFF_ORDER' AND m.affects_financial_sales=1 THEN m.sale_amount ELSE 0 END) one_off_revenue,"
-                + "SUM(CASE WHEN m.demand_mode='ONE_OFF_ORDER' AND m.affects_financial_sales=1 THEN m.accounting_value ELSE 0 END) one_off_cogs "
+                + "SUM(CASE WHEN " + ONE_OFF_SALE + " THEN m.quantity ELSE 0 END) one_off_sold_units,"
+                + "SUM(CASE WHEN " + ONE_OFF_SALE + " THEN m.sale_amount ELSE 0 END) one_off_revenue,"
+                + "SUM(CASE WHEN " + ONE_OFF_SALE + " THEN m.accounting_value ELSE 0 END) one_off_cogs "
                 + "FROM folio_product_metric_current c STRAIGHT_JOIN folio_product_movement_fact m "
                 + "FORCE INDEX (idx_folio_product_movement_sku_date) "
                 + "ON m.source_database=c.source_database AND m.warehouse_id=c.warehouse_id AND m.sku=c.sku "
@@ -770,7 +783,14 @@ public class FolioProductAnalyticsDao {
                             Map<String, Selection> movementSelections,
                             int pageSize, int offset, List<SortSpec> sort,
                             String abcBasis, AvailabilityCalculation availability, List<Integer> stockOnlyWarehouseIds,
-                            List<GroupBranch> groupBranches) {
+                            List<GroupBranch> groupBranches, String oneOffSales) {
+        public QuerySpec(String db, List<Integer> warehouses, LocalDate from, LocalDate to,
+                         String search, Map<String, Selection> product, Map<String, Selection> movement,
+                         int size, int offset, List<SortSpec> sort, String basis, AvailabilityCalculation availability,
+                         List<Integer> stockOnly, List<GroupBranch> branches) {
+            this(db, warehouses, from, to, search, product, movement, size, offset, sort, basis,
+                    availability, stockOnly, branches, null);
+        }
         public QuerySpec {
             stockOnlyWarehouseIds = stockOnlyWarehouseIds == null ? List.of() : List.copyOf(stockOnlyWarehouseIds);
             groupBranches = groupBranches == null ? List.of() : List.copyOf(groupBranches);

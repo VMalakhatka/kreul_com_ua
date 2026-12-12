@@ -126,7 +126,8 @@ public class FolioProductAnalyticsService {
                 capabilitiesMap(compatible, unavailableReason),
                 dictionaries, purchasePolicyCapability(networkGeneration),
                 transit,
-                Map.of("groupHierarchy", Map.of("supported", compatible, "version", 1,
+                Map.of("oneOffSales", Map.of("supported", true, "version", 1),
+                        "groupHierarchy", Map.of("supported", compatible, "version", 1,
                                 "paths", compatible ? dao.groupPaths(scope.sourceDatabase(), scope.warehouseIds()) : List.of()),
                         "warehouseUsage", Map.of("supported", true, "version", 1,
                                 "modes", List.of("FULL", "STOCK_ONLY")),
@@ -154,6 +155,10 @@ public class FolioProductAnalyticsService {
         assertUnsupportedSelections(request.productFilters(), request.movementFilters());
         String search = search(request.productFilters());
         assertSupportedCalculation(request.calculation());
+        String oneOffSales = request.calculation() == null ? null : request.calculation().oneOffSales();
+        if (oneOffSales != null && !Set.of("INCLUDE", "EXCLUDE").contains(oneOffSales)) {
+            throw error("INVALID_CALCULATION", "oneOffSales must be INCLUDE, EXCLUDE or omitted");
+        }
         String abcBasis = abcBasis(request.calculation());
         boolean includeReturns = request.calculation() == null
                 || !Boolean.FALSE.equals(request.calculation().includeReturns());
@@ -174,7 +179,7 @@ public class FolioProductAnalyticsService {
                 transitGenerations, scope.warehouseIds(), scope.generations(), SCHEMA_VERSION);
         Object applied = new AppliedFilters(scope.sourceDatabase(), scope.warehouseIds(),
                 new AppliedPeriod(period.from(), period.to()), search, product, movement, branches,
-                new AppliedCalculation(abcBasis, includeReturns, availability, transitConfig, stockOnly));
+                new AppliedCalculation(abcBasis, includeReturns, availability, transitConfig, stockOnly, oneOffSales));
         String cursorScope = cursorScope(applied, sort, scope.generations(), networkGeneration, transitGenerations);
         int offset = decodeOffset(request.page() == null ? null : request.page().cursor(), cursorScope);
 
@@ -183,7 +188,7 @@ public class FolioProductAnalyticsService {
         validateSelections(scope, product, movement, dictionaries);
         QuerySpec spec = new QuerySpec(scope.sourceDatabase(), scope.warehouseIds(),
                 period.from(), period.to(), search, product, movement,
-                pageSize, offset, sort, abcBasis, availability, stockOnly, branches);
+                pageSize, offset, sort, abcBasis, availability, stockOnly, branches, oneOffSales);
         var result = dao.query(spec);
         Map<String, String> abc = abcClasses(result.basisRows());
         List<String> pageSkus = result.rows().stream().map(AggregateRow::sku).toList();
@@ -865,7 +870,7 @@ public class FolioProductAnalyticsService {
             LocalDate to) { }
     private record AppliedCalculation(String abcBasis, boolean includeReturns,
                                       AvailabilityCalculation availability, TransitCalculation transit,
-                                      List<Integer> stockOnlyWarehouseIds) { }
+                                      List<Integer> stockOnlyWarehouseIds, String oneOffSales) { }
     static List<org.example.proect.lavka.dto.folio.FolioProductAnalyticsQueryRequest.GroupBranch> normalizeBranches(
             List<org.example.proect.lavka.dto.folio.FolioProductAnalyticsQueryRequest.GroupBranch> branches) {
         if (branches == null) return List.of();

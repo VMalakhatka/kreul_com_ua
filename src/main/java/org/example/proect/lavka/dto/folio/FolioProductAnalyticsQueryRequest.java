@@ -79,7 +79,14 @@ public record FolioProductAnalyticsQueryRequest(
             Integer demandHorizonDays,
             AvailabilityCalculation availability,
             TransitCalculation transit,
-            List<Integer> stockOnlyWarehouseIds) {
+            List<Integer> stockOnlyWarehouseIds,
+            String oneOffSales) {
+        public Calculation(String abcBasis, Boolean includeReturns, Integer serviceLevelPercent,
+                           Integer demandHorizonDays, AvailabilityCalculation availability, TransitCalculation transit,
+                           List<Integer> stockOnlyWarehouseIds) {
+            this(abcBasis, includeReturns, serviceLevelPercent, demandHorizonDays, availability, transit,
+                    stockOnlyWarehouseIds, null);
+        }
         public Calculation(String abcBasis, Boolean includeReturns, Integer serviceLevelPercent,
                            Integer demandHorizonDays, AvailabilityCalculation availability, TransitCalculation transit) {
             this(abcBasis, includeReturns, serviceLevelPercent, demandHorizonDays, availability, transit, null);

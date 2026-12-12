@@ -371,6 +371,34 @@ class FolioAvailabilityMariaDbTest {
                 Map.of("skus",new FolioProductAnalyticsDao.Selection("INCLUDE",List.of("SKU-0"))),filters,
                 50,0,List.of(),"SOLD_UNITS",null,stockOnly);
     }
+    @Test void oneOffSalesOverrideOnlyOperationsAndDemandModeAndKeepRegularMetricsSeparate() {
+        movement("*РОЗНИЦА","Р","OUT","REGULAR",1,1,1,10,3);
+        movement("*РАЗОВАЯ","Р","OUT","ONE_OFF_ORDER",1,0,1,4,5);
+        movement("*РАЗОВАЯ","Р","OUT","ONE_OFF_ORDER",1,0,0,200,5);
+        movement("*РАЗОВАЯ","П","IN","ONE_OFF_ORDER",1,0,0,500,5);
+        movement("*РАЗОВАЯ","Р","OUT","ONE_OFF_ORDER",1,0,1,800,31);
+        var filters = Map.of("operationKinds", new FolioProductAnalyticsDao.Selection("INCLUDE",List.of("*РОЗНИЦА")),
+                "demandModes", new FolioProductAnalyticsDao.Selection("INCLUDE",List.of("REGULAR")));
+        var original = selected(filters, List.of());
+        assertThat(dao.query(original).total().metrics().soldUnits()).isEqualByComparingTo("10");
+        var include = withOneOff(original, "INCLUDE");
+        var metrics = dao.query(include).total().metrics();
+        assertThat(metrics.regularSoldUnits()).isEqualByComparingTo("10");
+        assertThat(metrics.oneOffSoldUnits()).isEqualByComparingTo("4");
+        assertThat(metrics.salesRevenue()).isEqualByComparingTo("14");
+        assertThat(dao.salesOnAvailableDays(include,List.of(1,7),List.of("SKU-0")).get("SKU-0")).isEqualByComparingTo("14");
+        var exclude = withOneOff(selected(Map.of(), List.of()), "EXCLUDE");
+        assertThat(dao.query(exclude).total().metrics().soldUnits()).isEqualByComparingTo("10");
+        assertThat(dao.query(withOneOff(selected(filters,List.of(1)), "INCLUDE")).total().metrics().soldUnits()).isZero();
+        var documents = selected(Map.of("documentTypes", new FolioProductAnalyticsDao.Selection("EXCLUDE", List.of("Р"))),List.of());
+        assertThat(dao.query(withOneOff(documents, "INCLUDE")).total().metrics().soldUnits()).isZero();
+    }
+    private static QuerySpec withOneOff(QuerySpec base, String mode) {
+        return new QuerySpec(base.sourceDatabase(), base.warehouseIds(), base.periodFrom(), base.periodTo(),
+                base.search(), base.productSelections(), base.movementSelections(), base.pageSize(), base.offset(),
+                base.sort(), base.abcBasis(), base.availability(), base.stockOnlyWarehouseIds(), base.groupBranches(), mode);
+    }
+
     @Test void selectedConsumablesChangeDemandButAssemblyRemainsActualExpenseOnly() {
         movement("*ПРЕДОПЛАТА","Р","OUT","REGULAR",1,1,1,85,3);
         movement("*ПРЕДОПЛАТ","Р","OUT","REGULAR",1,1,1,4,23);
