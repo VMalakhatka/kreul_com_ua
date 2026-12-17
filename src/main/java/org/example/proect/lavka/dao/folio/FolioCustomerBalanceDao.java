@@ -3,6 +3,8 @@ package org.example.proect.lavka.dao.folio;
 import com.zaxxer.hikari.HikariDataSource;
 import org.example.proect.lavka.dto.folio.FolioCustomerBalanceResponse.Preorder;
 import org.example.proect.lavka.service.folio.FolioPartnerNotFoundException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.stereotype.Repository;
@@ -32,6 +34,8 @@ public class FolioCustomerBalanceDao {
     private static final DateTimeFormatter FOLIO_DATE = DateTimeFormatter.ofPattern("dd.MM.yyyy");
     private static final int MONEY_SCALE = 2;
 
+    private static final Logger LOG = LoggerFactory.getLogger(FolioCustomerBalanceDao.class);
+    private static final long[] DEADLOCK_DELAYS_MS = {500, 1500, 4000};
     private final DataSource dataSource;
 
     public FolioCustomerBalanceDao(@Qualifier("folioDataSource") DataSource dataSource) {
@@ -43,29 +47,64 @@ public class FolioCustomerBalanceDao {
                                 LocalDate dateTo,
                                 List<Integer> warehouseIds,
                                 boolean includeServicePayments) {
-        Connection connection = null;
-        try {
-            connection = dataSource.getConnection();
-            String partnerName = findPartnerName(connection, partnerId);
-            if (partnerName == null) {
-                throw new FolioPartnerNotFoundException(partnerId);
-            }
-            return executeProcedure(
-                    connection,
-                    partnerId,
-                    partnerName,
-                    dateFrom,
-                    dateTo,
-                    warehouseIds,
-                    includeServicePayments
-            );
-        } catch (FolioPartnerNotFoundException e) {
-            throw e;
+        try (ReadSession session = new ReadSession()) {
+            return session.read(connection -> {
+                String partnerName = findPartnerName(connection, partnerId);
+                if (partnerName == null) throw new FolioPartnerNotFoundException(partnerId);
+                return executeProcedure(connection, partnerId, partnerName, dateFrom, dateTo,
+                        warehouseIds, includeServicePayments);
+            });
         } catch (SQLException e) {
             throw new UncategorizedSQLException("Read Folio customer balance", CALL_SQL, e);
-        } finally {
-            disposeConnection(connection);
         }
+    }
+
+    @FunctionalInterface
+    private interface BalanceRead<T> {
+        T run(Connection connection) throws SQLException;
+    }
+
+    /** Retry only a read discarded by SQL Server. Never replay a snapshot write or the consumer. */
+    private final class ReadSession implements AutoCloseable {
+        private Connection connection;
+
+        <T> T read(BalanceRead<T> operation) throws SQLException {
+            for (int retry = 0; ; retry++) {
+                if (connection == null) connection = dataSource.getConnection();
+                try {
+                    return operation.run(connection);
+                } catch (SQLException failure) {
+                    if (retry >= DEADLOCK_DELAYS_MS.length || !isSqlServerDeadlock(failure)) throw failure;
+                    close();
+                    long delay = DEADLOCK_DELAYS_MS[retry];
+                    LOG.warn("[folio.balance] SQL Server 1205, retrying this read {}/{} in {} ms",
+                            retry + 1, DEADLOCK_DELAYS_MS.length, delay);
+                    try {
+                        pauseBeforeRetry(delay);
+                    } catch (InterruptedException stopped) {
+                        Thread.currentThread().interrupt();
+                        failure.addSuppressed(stopped);
+                        throw failure;
+                    }
+                }
+            }
+        }
+
+        @Override public void close() {
+            disposeConnection(connection);
+            connection = null;
+        }
+    }
+
+    void pauseBeforeRetry(long delayMillis) throws InterruptedException {
+        Thread.sleep(delayMillis);
+    }
+
+    private static boolean isSqlServerDeadlock(SQLException error) {
+        for (Throwable cause : error) {
+            if (cause instanceof SQLException sql && sql.getErrorCode() == 1205) return true;
+        }
+        return false;
     }
 
     /**
@@ -95,27 +134,16 @@ public class FolioCustomerBalanceDao {
                                      LocalDate dateTo,
                                      boolean includeServicePayments,
                                      Consumer<PartnerBalanceResult> consumer) {
-        Connection connection = null;
-        try {
-            connection = dataSource.getConnection();
-            List<PartnerCandidate> candidates = findPartnerCandidates(connection, q, types);
+        try (ReadSession session = new ReadSession()) {
+            List<PartnerCandidate> candidates = session.read(c -> findPartnerCandidates(c, q, types));
             for (PartnerCandidate candidate : candidates) {
-                ProcedureResult balance = executeProcedure(
-                        connection,
-                        candidate.shortName(),
-                        candidate.name(),
-                        dateFrom,
-                        dateTo,
-                        List.of(),
-                        includeServicePayments
-                );
+                ProcedureResult balance = session.read(c -> executeProcedure(
+                        c, candidate.shortName(), candidate.name(), dateFrom, dateTo, List.of(), includeServicePayments));
                 consumer.accept(new PartnerBalanceResult(candidate, balance));
             }
             return candidates.size();
         } catch (SQLException e) {
             throw new UncategorizedSQLException("Read Folio customer debtors", CALL_SQL, e);
-        } finally {
-            disposeConnection(connection);
         }
     }
 

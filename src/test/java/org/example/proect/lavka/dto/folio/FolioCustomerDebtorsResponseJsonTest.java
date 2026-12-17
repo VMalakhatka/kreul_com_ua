@@ -13,6 +13,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 class FolioCustomerDebtorsResponseJsonTest {
 
     @Test
+    void exposesBusinessDateAndLocalCalculationTimeSeparately() throws Exception {
+        var day = LocalDate.of(2026, 12, 17);
+        var item = new FolioCustomerDebtorsResponse.DebtorItem(null, BigDecimal.ZERO, BigDecimal.ZERO,
+                BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, day.atTime(8, 24, 3), day, List.of());
+        var json = new ObjectMapper().registerModule(new JavaTimeModule()).valueToTree(item);
+        assertThat(json.path("calculatedAt").asText()).isEqualTo("2026-12-17T08:24:03");
+        assertThat(json.path("balanceAsOfDate").asText()).isEqualTo("2026-12-17");
+    }
+
+    @Test
     void serializesDateAsIsoStringAndUsesDistinctSummarySchemaName() throws Exception {
         var response = new FolioCustomerDebtorsResponse(
                 true,

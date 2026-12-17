@@ -55,7 +55,8 @@ class FolioBalanceRefreshMariaDbTest {
         dao = context.getBean(FolioCustomerBalanceSnapshotDao.class);
         jdbc = context.getBean(JdbcTemplate.class);
         assertThat(jdbc.queryForObject("SELECT DATABASE()", String.class)).isEqualTo("balance_refresh_test");
-        for (String file : List.of("V6__folio_customer_balance_snapshots.sql", "V7__balance_snapshot_recovery.sql")) {
+        for (String file : List.of("V6__folio_customer_balance_snapshots.sql", "V7__balance_snapshot_recovery.sql",
+                "V18__folio_preorder_balance_version.sql")) {
             Files.copy(Path.of("src/main/resources/db/wp/migration", file), migrations.resolve(file));
         }
         Flyway.configure().dataSource(context.getBean(DataSource.class)).locations("filesystem:" + migrations).load().migrate();
@@ -69,7 +70,7 @@ class FolioBalanceRefreshMariaDbTest {
     FolioCustomerBalanceSnapshotDao.SnapshotClient client(String key, String debt, LocalDateTime time) {
         var amount = new BigDecimal(debt);
         return new FolioCustomerBalanceSnapshotDao.SnapshotClient(key, "Synthetic " + key, "TEST", "", "",
-                amount, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, amount, time);
+                amount, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, amount, time, time.toLocalDate());
     }
     Summary summary(String debt) {
         var amount = new BigDecimal(debt);
@@ -116,16 +117,58 @@ class FolioBalanceRefreshMariaDbTest {
         assertThat(debt(next)).isEqualByComparingTo("-763.20");
     }
 
-    @Test void oldDaySnapshotIsNotMixedWithTodayAndNewerBackgroundCalculationWins() {
+    @Test void oldGenerationIsPreservedButReportUsesNewerLiveBalanceUntilNextPublication() {
         long old = generation(DAY.minusDays(1));
         dao.saveClients(old, List.of(client("A", "30053.68", START.minusDays(1))));
         dao.publishGeneration(old, 1, START);
-        assertThat(update("-763.20", START.plusMinutes(1))).isZero();
+        assertThat(update("-763.20", START.plusMinutes(1))).isOne();
+        assertThat(dao.findDebtors(old, BigDecimal.ZERO, null, List.of(), 10, 0).summary().matchedClients()).isZero();
         assertThat(debt(old)).isEqualByComparingTo("30053.68");
         long next = generation(DAY);
         dao.saveClients(next, List.of(client("A", "123", START.plusMinutes(2))));
         dao.publishGeneration(next, 1, START.plusMinutes(3));
         assertThat(debt(next)).isEqualByComparingTo("123");
+    }
+
+    @Test void olderSnapshotUsesIndividualRowsForThresholdTotalsSortAndPagingWithoutPublishingPartialData() {
+        long old = generation(DAY.minusDays(1));
+        var yesterday = START.minusDays(1);
+        dao.saveClients(old, List.of(client("A", "50", yesterday), client("B", "300", yesterday)));
+        dao.publishGeneration(old, 2, yesterday.plusHours(1));
+        long failed = generation(DAY);
+        dao.saveClients(failed, List.of(client("B", "999", START)));
+        dao.failGeneration(failed, "test failure", START.plusMinutes(1));
+
+        var now = START.plusMinutes(2).plusNanos(987654321);
+        assertThat(update("500", now)).isOne();
+        var page = dao.findDebtors(old, new BigDecimal("100"), null, List.of("TEST"), 1, 0);
+        assertThat(page.summary().matchedClients()).isEqualTo(2);
+        assertThat(page.summary().payableNowTotal()).isEqualByComparingTo("800");
+        var first = page.clients().get(0);
+        assertThat(first.partnerShortName()).isEqualTo("A");
+        assertThat(first.calculatedAt()).isEqualTo(now.withNano(987000000));
+        assertThat(first.balanceAsOfDate()).isEqualTo(DAY);
+        var second = dao.findDebtors(old, BigDecimal.ZERO, null, List.of(), 1, 1).clients().get(0);
+        assertThat(second.partnerShortName()).isEqualTo("B");
+        assertThat(second.calculatedAt()).isEqualTo(yesterday);
+        assertThat(second.balanceAsOfDate()).isEqualTo(DAY.minusDays(1));
+        assertThat(dao.findActiveSnapshot().orElseThrow().asOfDate()).isEqualTo(DAY.minusDays(1));
+        assertThat(debt(old)).isEqualByComparingTo("50");
+        assertThat(update("1000", START.plusMinutes(1))).isZero();
+        assertThat(dao.updateActiveClient(DAY.minusDays(1), "A", "Late", summary("900"), now.plusSeconds(1))).isZero();
+        assertThat(dao.findDebtors(old, BigDecimal.ZERO, "A", List.of(), 10, 0)
+                .summary().payableNowTotal()).isEqualByComparingTo("500");
+        var zero = BigDecimal.ZERO;
+        var components = new Summary(zero, zero, zero, zero, zero, new BigDecimal("400"),
+                new BigDecimal("30"), new BigDecimal("20"), new BigDecimal("90"), new BigDecimal("460"));
+        assertThat(dao.updateActiveClient(DAY, "A", "Renamed", components, now.plusSeconds(5))).isOne();
+        var totals = dao.findDebtors(old, BigDecimal.ZERO, "Renamed", List.of(), 10, 0).summary();
+        assertThat(totals.commonDebtTotal()).isEqualByComparingTo("400");
+        assertThat(totals.deferredAmountTotal()).isEqualByComparingTo("30");
+        assertThat(totals.overdueDeferredAmountTotal()).isEqualByComparingTo("20");
+        assertThat(totals.prepaymentAmountTotal()).isEqualByComparingTo("90");
+        assertThat(totals.payableNowTotal()).isEqualByComparingTo("460");
+        assertThat(dao.updateActiveClient(DAY, "MISSING", "Missing", components, now)).isZero();
     }
 
     @Test void failedRowUpdateRollsBackLiveOverrideAndLeavesPublishedSnapshotIntact() {

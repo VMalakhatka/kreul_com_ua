@@ -138,7 +138,7 @@ public class FolioCustomerBalanceService {
                 if (updated == 0) {
                     warnings.add(new FolioCustomerBalanceResponse.Warning(
                             "BALANCE_SNAPSHOT_CLIENT_REFRESH_DEFERRED",
-                            "Canonical balance saved, but no matching current-day snapshot row was updated",
+                            "The active debtors report has no matching row for this calculation or already has a newer balance",
                             Map.of("partnerShortName", procedure.partnerId(), "asOfDate", asOfDate.toString(),
                                     "recommendation", "Check snapshot status; a full snapshot refresh may be required")
                     ));

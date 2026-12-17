@@ -50,6 +50,8 @@ class FolioCustomerDebtorsServiceTest {
                 "payableNow_desc");
 
         assertThat(response.asOfDate()).isEqualTo(AS_OF);
+        assertThat(response.debtors().get(0).calculatedAt()).isEqualTo(COMPLETED_AT);
+        assertThat(response.debtors().get(0).balanceAsOfDate()).isEqualTo(AS_OF);
         assertThat(response.summary().matchedClients()).isEqualTo(3);
         assertThat(response.summary().returnedClients()).isEqualTo(1);
         assertThat(response.summary().payableNowTotal()).isEqualByComparingTo("800");
@@ -167,7 +169,7 @@ class FolioCustomerDebtorsServiceTest {
         return new SnapshotClient(
                 shortName, name, type, "", "",
                 bd(commonDebt), bd(deferred), bd(overdue), bd(prepayment), bd(payableNow),
-                COMPLETED_AT
+                COMPLETED_AT, AS_OF
         );
     }
 

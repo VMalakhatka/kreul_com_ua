@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonFormat;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -48,6 +49,10 @@ public record FolioCustomerDebtorsResponse(
             BigDecimal overdueDeferredAmount,
             BigDecimal prepaymentAmount,
             BigDecimal payableNow,
+            @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM-dd'T'HH:mm:ss")
+            LocalDateTime calculatedAt,
+            @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM-dd")
+            LocalDate balanceAsOfDate,
             List<DebtorsIssue> warnings
     ) {
     }

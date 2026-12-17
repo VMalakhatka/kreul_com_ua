@@ -77,6 +77,8 @@ public class FolioCustomerDebtorsService {
                     client.overdueDeferredAmount(),
                     client.prepaymentAmount(),
                     client.payableNow(),
+                    client.calculatedAt(),
+                    client.balanceAsOfDate(),
                     List.of()
                 ))
                 .toList();

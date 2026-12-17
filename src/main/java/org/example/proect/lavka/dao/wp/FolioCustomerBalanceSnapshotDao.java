@@ -22,6 +22,31 @@ import java.util.Optional;
 @Repository
 public class FolioCustomerBalanceSnapshotDao {
 
+    // A previous-day generation is the last complete customer roster. Resolve newer
+    // individual balances before filtering, sorting, totals and pagination, including
+    // reports already saved during an outage. Never read partially built generations.
+    private static final String EFFECTIVE_CLIENTS = """
+            FROM (
+                SELECT c.generation_id, c.partner_short_name,
+                       COALESCE(l.partner_name, c.partner_name) AS partner_name,
+                       c.partner_type, c.city, c.phone,
+                       COALESCE(l.common_debt, c.common_debt) AS common_debt,
+                       COALESCE(l.deferred_amount, c.deferred_amount) AS deferred_amount,
+                       COALESCE(l.overdue_deferred_amount, c.overdue_deferred_amount) AS overdue_deferred_amount,
+                       COALESCE(l.prepayment_amount, c.prepayment_amount) AS prepayment_amount,
+                       COALESCE(l.payable_now, c.payable_now) AS payable_now,
+                       COALESCE(l.calculated_at, c.calculated_at) AS calculated_at,
+                       COALESCE(l.as_of_date, g.as_of_date) AS balance_as_of_date
+                FROM folio_balance_snapshot_client c
+                JOIN folio_balance_snapshot_generation g ON g.id = c.generation_id AND g.calculation_version = 2
+                LEFT JOIN folio_balance_snapshot_live_client l
+                  ON l.partner_short_name = c.partner_short_name
+                 AND l.calculation_version = g.calculation_version
+                 AND l.as_of_date > g.as_of_date
+                 AND l.calculated_at >= c.calculated_at
+            ) effective
+            """;
+
     private final JdbcTemplate jdbc;
     private final NamedParameterJdbcTemplate namedJdbc;
 
@@ -262,8 +287,7 @@ public class FolioCustomerBalanceSnapshotDao {
                                COALESCE(SUM(overdue_deferred_amount), 0) AS overdue_deferred_amount_total,
                                COALESCE(SUM(prepayment_amount), 0) AS prepayment_amount_total,
                                COALESCE(SUM(payable_now), 0) AS payable_now_total
-                        FROM folio_balance_snapshot_client
-                        """ + where,
+                        """ + EFFECTIVE_CLIENTS + where,
                 params,
                 (rs, rowNum) -> new SnapshotSummary(
                         rs.getLong("matched_clients"),
@@ -277,9 +301,8 @@ public class FolioCustomerBalanceSnapshotDao {
         List<SnapshotClient> clients = namedJdbc.query("""
                         SELECT partner_short_name, partner_name, partner_type, city, phone,
                                common_debt, deferred_amount, overdue_deferred_amount,
-                               prepayment_amount, payable_now, calculated_at
-                        FROM folio_balance_snapshot_client
-                        """ + where + """
+                               prepayment_amount, payable_now, calculated_at, balance_as_of_date
+                        """ + EFFECTIVE_CLIENTS + where + """
                         ORDER BY payable_now DESC, partner_short_name ASC
                         LIMIT :limit OFFSET :offset
                         """,
@@ -295,7 +318,8 @@ public class FolioCustomerBalanceSnapshotDao {
                         rs.getBigDecimal("overdue_deferred_amount"),
                         rs.getBigDecimal("prepayment_amount"),
                         rs.getBigDecimal("payable_now"),
-                        rs.getTimestamp("calculated_at").toLocalDateTime()
+                        rs.getTimestamp("calculated_at").toLocalDateTime(),
+                        rs.getObject("balance_as_of_date", LocalDate.class)
                 ));
 
         return new SnapshotPage(summary, List.copyOf(clients));
@@ -307,14 +331,24 @@ public class FolioCustomerBalanceSnapshotDao {
                                   String partnerName,
                                   FolioCustomerBalanceResponse.Summary summary,
                                   LocalDateTime calculatedAt) {
+        // Both tables use DATETIME(3). Compare exactly what we store, including on retry.
+        Timestamp calculated = Timestamp.valueOf(calculatedAt.truncatedTo(java.time.temporal.ChronoUnit.MILLIS));
         // Serialize with publishGeneration before touching the live override/client rows.
         // Publication must either see this override or finish before we update its new ACTIVE row.
-        jdbc.queryForObject("""
+        Long activeId = jdbc.queryForObject("""
                 SELECT active_generation_id
                 FROM folio_balance_snapshot_state
                 WHERE id = 1
                 FOR UPDATE
                 """, Long.class);
+        // An older business day can finish after midnight, after today's report.
+        // Do not let that late completion displace the newer balance.
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM folio_balance_snapshot_live_client
+                    WHERE partner_short_name = ? AND calculation_version = 2 AND as_of_date > ?
+                )
+                """, Boolean.class, partnerShortName, asOfDate))) return 0;
         jdbc.update("""
                 INSERT INTO folio_balance_snapshot_live_client (
                     partner_short_name, as_of_date, partner_name,
@@ -340,9 +374,9 @@ public class FolioCustomerBalanceSnapshotDao {
                 summary.overdueDeferredAmount(),
                 summary.prepaymentAmount(),
                 summary.payableNow(),
-                Timestamp.valueOf(calculatedAt));
+                calculated);
 
-        return jdbc.update("""
+        jdbc.update("""
                 UPDATE folio_balance_snapshot_client c
                 JOIN folio_balance_snapshot_generation g
                   ON g.id = c.generation_id
@@ -366,9 +400,18 @@ public class FolioCustomerBalanceSnapshotDao {
                 summary.overdueDeferredAmount(),
                 summary.prepaymentAmount(),
                 summary.payableNow(),
-                Timestamp.valueOf(calculatedAt),
+                calculated,
                 partnerShortName,
-                Timestamp.valueOf(calculatedAt));
+                calculated);
+
+        // A BUILDING update alone does not make the result visible. Check the same
+        // effective row that the list reads while still holding the publication lock.
+        if (activeId == null) return 0;
+        return jdbc.queryForObject("SELECT COUNT(*) " + EFFECTIVE_CLIENTS + """
+                WHERE generation_id = ? AND partner_short_name = ?
+                  AND balance_as_of_date = ? AND calculated_at = ?
+                """, Integer.class, activeId, partnerShortName, asOfDate,
+                calculated);
     }
 
     public boolean tryAcquireLease(String ownerId, int leaseSeconds) {
@@ -437,7 +480,8 @@ public class FolioCustomerBalanceSnapshotDao {
             BigDecimal overdueDeferredAmount,
             BigDecimal prepaymentAmount,
             BigDecimal payableNow,
-            LocalDateTime calculatedAt
+            LocalDateTime calculatedAt,
+            LocalDate balanceAsOfDate
     ) {
     }
 
