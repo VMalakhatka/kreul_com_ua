@@ -12,6 +12,9 @@ import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -81,6 +84,78 @@ class FolioCustomerBalanceRetryTest {
         assertThatThrownBy(() -> dao.loadForPartners(null, List.of(), DATE, DATE, true))
                 .isInstanceOf(UncategorizedSQLException.class);
         verify(source).getConnection();
+        assertThat(pauses).isEmpty();
+    }
+
+    @Test void readSessionsOverlapButConsumerIsSerialOrderedAndNotReplayed() throws Exception {
+        var candidates = session(mock(CallableStatement.class));
+        var left = mock(CallableStatement.class);
+        var right = mock(CallableStatement.class);
+        var first = session(left);
+        var second = session(right);
+        var both = new CountDownLatch(2);
+        var calls = new AtomicInteger();
+        for (var call : List.of(left, right)) {
+            when(call.execute()).thenAnswer(invocation -> {
+                calls.incrementAndGet();
+                both.countDown();
+                assertThat(both.await(5, TimeUnit.SECONDS)).isTrue();
+                return false;
+            });
+        }
+        when(source.getConnection()).thenReturn(candidates, first, second);
+        var accepted = new ArrayList<String>();
+        Thread owner = Thread.currentThread();
+        dao.setReaders(2);
+        int count = dao.forEachPartnerBalance(null, List.of(), DATE, DATE, true, result -> {
+            assertThat(Thread.currentThread()).isSameAs(owner);
+            accepted.add(result.partner().shortName());
+        });
+        assertThat(count).isEqualTo(3);
+        assertThat(calls.get()).isEqualTo(3);
+        assertThat(accepted).containsExactly("A", "B", "C");
+        verify(source, times(3)).getConnection();
+        verify(left, atLeastOnce()).setQueryTimeout(90);
+        verify(right, atLeastOnce()).setQueryTimeout(90);
+        verify(candidates).close();
+        verify(first).close();
+        verify(second).close();
+    }
+
+    @Test void parallelRetryDoesNotReplaySuccessfulPartnersOrConsumer() throws Exception {
+        var candidates = session(mock(CallableStatement.class));
+        var deadlocked = mock(CallableStatement.class);
+        when(deadlocked.execute()).thenThrow(new SQLException("synthetic", "40001", 1205));
+        var healthy = mock(CallableStatement.class);
+        var retry = mock(CallableStatement.class);
+        var failedSession = session(deadlocked);
+        var otherSession = session(healthy);
+        var retrySession = session(retry);
+        when(source.getConnection()).thenReturn(candidates, failedSession, otherSession, retrySession);
+        dao.setReaders(2);
+        var balances = dao.loadForPartners(null, List.of(), DATE, DATE, true);
+        assertThat(balances).extracting(r -> r.partner().shortName()).containsExactly("A", "B", "C");
+        assertThat(balances).allSatisfy(r -> assertThat(r.readAt()).isNotNull());
+        assertThat(pauses).containsExactly(500L);
+        verify(deadlocked).execute();
+        verify(source, times(4)).getConnection();
+        verify(failedSession).close();
+        verify(otherSession).close();
+        verify(retrySession).close();
+    }
+
+    @Test void parallelSqlFailureStopsPublicationAndDoesNotReplay() throws Exception {
+        var candidates = session(mock(CallableStatement.class));
+        var failure = new SQLException("synthetic", "40001", 1222);
+        var call = mock(CallableStatement.class);
+        when(call.execute()).thenThrow(failure);
+        var first = session(call);
+        var second = session(call);
+        when(source.getConnection()).thenReturn(candidates, first, second);
+        dao.setReaders(2);
+        assertThatThrownBy(() -> dao.forEachPartnerBalance(null, List.of(), DATE, DATE, true,
+                r -> fail("no failed result may be delivered")))
+                .isInstanceOf(UncategorizedSQLException.class).hasCause(failure);
         assertThat(pauses).isEmpty();
     }
 }

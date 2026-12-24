@@ -10,6 +10,7 @@ Verified against the current repository structure: 2026-09-06.
 ## Find the Right Document
 
 - [Isolated full-JVM rehearsal and Git build](VPS-REHEARSAL.md) for the new VPS.
+- [Внутренний параллелизм Java: профиль, ограничения и сверка](business/VPS_PARALLEL.md).
 
 | Need | Source |
 |---|---|

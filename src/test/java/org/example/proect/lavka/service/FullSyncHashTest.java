@@ -19,6 +19,24 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
 class FullSyncHashTest {
+    @Test void catalogWorkerCountDoesNotChangeHashesOrCursor() {
+        var dao = mock(CardTovExportDao.class);
+        var categories = mock(WooCategoryService.class);
+        var service = new CardTovExportService(dao, categories, mock(WpProductDao.class));
+        var cards = java.util.stream.IntStream.range(0, 100).mapToObj(i -> {
+            var row = new CardTovExportDto();
+            row.setSku("ТЕСТ-" + i);
+            row.setName("Товар " + i);
+            if (i % 3 == 0) row.setSupplier(" Постачальник ");
+            return row;
+        }).toList();
+        when(dao.findPage(null, 100)).thenReturn(cards);
+        var original = service.page(null, 100);
+        service.setCardWorkers(4);
+        assertThat(service.page(null, 100)).isEqualTo(original);
+        verifyNoInteractions(categories);
+    }
+
     static CardTovExportOutDto card() {
         return new CardTovExportOutDto("P-141515", "Paint", "paint.jpg", "80ml", "12345",
                 1d, 2d, 3d, 4d, 1, 5d, "Description", "Box", "Group description", 10L,

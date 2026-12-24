@@ -9,6 +9,21 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class FolioProfitReadBudgetTest {
+    @Test void transferredBudgetUsesOwnerDeadlineAndDoesNotLeakToWorker() throws Exception {
+        var clock = new AtomicLong();
+        var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try (var budget = new FolioProfitReadBudget(10, 7, clock::get)) {
+            var read = FolioProfitReadBudget.carry(FolioProfitReadBudget::remainingQuerySeconds);
+            clock.set(9_000_000_000L);
+            assertThat(worker.submit(read::get).get()).isEqualTo(1);
+            clock.set(11_000_000_000L);
+            assertThatThrownBy(() -> worker.submit(read::get).get()).hasCauseInstanceOf(QueryTimeoutException.class);
+            assertThat(worker.submit(FolioProfitReadBudget::remainingQuerySeconds).get()).isEqualTo(30);
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
     @Test void limitsEachQueryToRemainingBudgetAndCleansThreadLocal() {
         AtomicLong clock = new AtomicLong();
         try (var budget = new FolioProfitReadBudget(90, 30, clock::get)) {

@@ -15,6 +15,7 @@ import org.slf4j.Marker;
 import org.slf4j.MarkerFactory;
 
 import org.example.proect.lavka.utils.FullSyncHash;
+import org.example.proect.lavka.utils.OrderedWork;
 import org.example.proect.lavka.utils.FullSyncSku;
 import org.example.proect.lavka.dto.SeenItem;
 import org.example.proect.lavka.service.sync.FullSyncDiagnostic;
@@ -29,6 +30,18 @@ public class CardTovExportService {
     private final CardTovExportDao dao;
     private final WooCategoryService wooCategoryService;
     private final WpProductDao wpProductDao;
+    private OrderedWork.Lane cardWorkers = new OrderedWork.Lane("catalog-compute", 1, 8);
+
+    @org.springframework.beans.factory.annotation.Value("${lavka.catalog.compute-workers:1}")
+    void setCardWorkers(int workers) {
+        cardWorkers = new OrderedWork.Lane("catalog-compute", workers, 8);
+    }
+
+    private List<CardTovExportOutDto> mapCards(List<CardTovExportDto> cards, Map<String, Long> ids) {
+        // Categories are already resolved on the owner thread. No Woo/JDBC operations in the pool.
+        if (cards.size() < 32) return cards.stream().map(d -> withHash(mapWithGroupCached(d, ids))).toList();
+        return cardWorkers.run(work -> List.copyOf(work.map(cards, d -> withHash(mapWithGroupCached(d, ids)))));
+    }
 
     private static final Marker OPS = MarkerFactory.getMarker("OPS");
     private static final Marker MISMATCH = MarkerFactory.getMarker("MISMATCH");
@@ -69,10 +82,7 @@ public class CardTovExportService {
             Map<String, Long> idsByHash = ensureCategoriesForDtos(items);
             log.debug(OPS, "[export.page] ensuredCategories paths={} ids={}", items.stream().filter(d -> !levelsOf(d).isEmpty()).count(), idsByHash.size());
 
-            List<CardTovExportOutDto> mapped = items.stream()
-                    .map(d -> mapWithGroupCached(d, idsByHash))
-                    .map(this::withHash)
-                    .toList();
+            List<CardTovExportOutDto> mapped = mapCards(items, idsByHash);
 
             String nextAfter = mapped.isEmpty() ? null : mapped.get(mapped.size() - 1).sku();
             boolean lastPage = mapped.isEmpty() || mapped.size() < Math.max(1, limit);
@@ -178,10 +188,7 @@ public class CardTovExportService {
                         .toList();
 
                 Map<String, Long> idsByHashAdd = ensureCategoriesForDtos(addRawDtos);
-                List<CardTovExportOutDto> toCreateFull = addRawDtos.stream()
-                        .map(d -> mapWithGroupCached(d, idsByHashAdd))
-                        .map(this::withHash)
-                        .toList();
+                List<CardTovExportOutDto> toCreateFull = mapCards(addRawDtos, idsByHashAdd);
 
                 String nextAfter2 = moreCreates ? lastRead : maxSku(lastRead, anchorRaw);
                 boolean last2 = !moreCreates;
@@ -193,10 +200,7 @@ public class CardTovExportService {
 
             // === UPDATE-путь: работаем по ОСТАТКУ ===
             Map<String, Long> idsByHashForSeen = ensureCategoriesForDtos(fromMsByIn);
-            List<CardTovExportOutDto> msSnapshot = fromMsByIn.stream()
-                    .map(d -> mapWithGroupCached(d, idsByHashForSeen))
-                    .map(this::withHash)
-                    .toList();
+            List<CardTovExportOutDto> msSnapshot = mapCards(fromMsByIn, idsByHashForSeen);
 
             Map<String, CardTovExportOutDto> msByNorm = msSnapshot.stream()
                     .collect(Collectors.toMap(o -> FullSyncSku.key(o.sku()), x -> x));
@@ -236,10 +240,7 @@ public class CardTovExportService {
                         .toList();
 
                 Map<String, Long> idsByHashAdd = ensureCategoriesForDtos(addRawDtos);
-                toCreateFull = addRawDtos.stream()
-                        .map(d -> mapWithGroupCached(d, idsByHashAdd))
-                        .map(this::withHash)
-                        .toList();
+                toCreateFull = mapCards(addRawDtos, idsByHashAdd);
 
                 String nextAfter3 = moreCreates ? lastRead : maxSku(lastRead, anchorRaw);
                 boolean last3 = !moreCreates;

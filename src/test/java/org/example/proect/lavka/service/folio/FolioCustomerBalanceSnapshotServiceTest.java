@@ -163,8 +163,9 @@ class FolioCustomerBalanceSnapshotServiceTest {
         verify(snapshotDao, never()).tryAcquireLease(any(), anyInt());
     }
 
-    @Test
-    void buildsAndAtomicallyPublishesCanonicalGeneration() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void buildsAndAtomicallyPublishesCanonicalGeneration(boolean queued) {
         FolioCustomerBalanceDao balanceDao = mock(FolioCustomerBalanceDao.class);
         FolioCustomerBalanceSnapshotDao snapshotDao = mock(FolioCustomerBalanceSnapshotDao.class);
         when(snapshotDao.tryAcquireLease(any(), anyInt())).thenReturn(true);
@@ -172,12 +173,13 @@ class FolioCustomerBalanceSnapshotServiceTest {
         when(snapshotDao.createGenerationReplacingAbandoned(
                 eq(AS_OF), eq("MANUAL"), any(LocalDateTime.class), any()
         )).thenReturn(new GenerationStart(77L, 0));
+        LocalDateTime readAt = queued ? LocalDateTime.now(CLOCK).minusSeconds(10) : null;
         PartnerBalanceResult result = new PartnerBalanceResult(
                 new PartnerCandidate("CLIENT", "Client name", "Д", "Kyiv", "+380"),
                 new ProcedureResult(
                         "CLIENT", "Client name", bd("200"), BigDecimal.ZERO,
                         null, List.of()
-                )
+                ), readAt
         );
         doAnswer(invocation -> {
             @SuppressWarnings("unchecked")
@@ -196,6 +198,7 @@ class FolioCustomerBalanceSnapshotServiceTest {
         ArgumentCaptor<List<SnapshotClient>> clientsCaptor = ArgumentCaptor.forClass(List.class);
         verify(snapshotDao).saveClients(eq(77L), clientsCaptor.capture());
         SnapshotClient stored = clientsCaptor.getValue().get(0);
+        if (queued) assertThat(stored.calculatedAt()).isEqualTo(readAt);
         assertThat(stored.partnerShortName()).isEqualTo("CLIENT");
         assertThat(stored.partnerType()).isEqualTo("Д");
         assertThat(stored.commonDebt()).isEqualByComparingTo("200.00");

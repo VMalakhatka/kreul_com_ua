@@ -1,6 +1,7 @@
 package org.example.proect.lavka.service.folio;
 
 import lombok.extern.slf4j.Slf4j;
+import org.example.proect.lavka.utils.OrderedWork;
 import org.example.proect.lavka.dao.folio.FolioAccountingPriceDao;
 import org.example.proect.lavka.dao.folio.FolioProductSnapshotSourceDao;
 import org.example.proect.lavka.dao.folio.FolioProductSnapshotSourceDao.Capture;
@@ -46,6 +47,13 @@ import static org.example.proect.lavka.dao.wp.FolioProductSnapshotDao.ANALYTICS_
 public class FolioProductSnapshotService {
 
     private static final int STAGING_BATCH_SIZE = 300;
+    private int computeWorkers = 1;
+
+    @Value("${lavka.folio.product-snapshot.compute-workers:1}")
+    void setComputeWorkers(int workers) {
+        if (workers < 1 || workers > 32) throw new IllegalArgumentException("Invalid snapshot compute worker count");
+        computeWorkers = workers;
+    }
 
     private final FolioProductSnapshotSourceDao sourceDao;
     private final FolioProductSnapshotDao snapshotDao;
@@ -183,14 +191,20 @@ public class FolioProductSnapshotService {
             LocalDate horizonStart = asOfDate.minusMonths(horizonMonths - 1L)
                     .withDayOfMonth(1);
             LocalDateTime stagedAt = LocalDateTime.now(clock);
-            StagingSink staging = new StagingSink(
-                    generationId, sourceDatabase, warehouseId, stagedAt,
-                    horizonStart, asOfDate, scope, owner);
-            Capture capture = sourceTransaction.execute(status -> {
-                accountingPriceDao.acquireRecalculationMutex(lockTimeoutMs);
-                return sourceDao.capture(warehouseId, horizonStart, asOfDate,
-                        queryTimeoutSeconds, staging);
-            });
+            StagingSink staging;
+            log.info("[folio.product.snapshot] generation={} computeWorkers={}", generationId, computeWorkers);
+            Capture capture;
+            try (var work = new OrderedWork("folio-product-calc", computeWorkers, () -> {})) {
+                staging = new StagingSink(generationId, sourceDatabase, warehouseId, stagedAt,
+                        horizonStart, asOfDate, scope, owner, work);
+                capture = sourceTransaction.execute(status -> {
+                    accountingPriceDao.acquireRecalculationMutex(lockTimeoutMs);
+                    Capture result = sourceDao.capture(warehouseId, horizonStart, asOfDate,
+                            queryTimeoutSeconds, staging);
+                    work.drain();
+                    return result;
+                });
+            }
             staging.finish();
             if (capture == null) throw new IllegalStateException("Folio source capture returned no data");
             if (!sourceDatabase.equals(capture.warehouse().databaseName())) {
@@ -384,6 +398,7 @@ public class FolioProductSnapshotService {
                                String modeName, String recommendation) { }
 
     private final class StagingSink implements CaptureConsumer {
+        private final OrderedWork work;
         private final long generationId;
         private final String sourceDatabase;
         private final int warehouseId;
@@ -404,7 +419,8 @@ public class FolioProductSnapshotService {
 
         private StagingSink(long generationId, String sourceDatabase, int warehouseId,
                             LocalDateTime capturedAt, LocalDate horizonStart,
-                            LocalDate asOfDate, String leaseScope, String leaseOwner) {
+                            LocalDate asOfDate, String leaseScope, String leaseOwner, OrderedWork work) {
+            this.work = work;
             this.generationId = generationId;
             this.sourceDatabase = sourceDatabase;
             this.warehouseId = warehouseId;
@@ -417,6 +433,7 @@ public class FolioProductSnapshotService {
 
         @Override
         public void acceptMovementBatch(List<MovementFact> rows) {
+            work.drain(); // Preserve source callback order across movement and product writes.
             snapshotDao.stageMovements(generationId, sourceDatabase, warehouseId,
                     capturedAt, rows);
             movementFactRows += rows.size();
@@ -427,8 +444,12 @@ public class FolioProductSnapshotService {
         @Override
         public void acceptProductActivity(ProductCard product,
                                           List<MonthlyActivity> rows) {
-            var result = economicsCalculator.calculateProduct(
-                    product, rows, horizonStart, asOfDate);
+            var input = List.copyOf(rows);
+            work.submit(() -> economicsCalculator.calculateProduct(product, input, horizonStart, asOfDate),
+                    this::stageEconomics);
+        }
+
+        private void stageEconomics(FolioProductEconomicsCalculator.ProductResult result) {
             monthly.addAll(result.monthly());
             current.add(result.current());
             alerts.addAll(result.alerts());
@@ -440,7 +461,13 @@ public class FolioProductSnapshotService {
         @Override
         public void acceptProductDailyStock(ProductCard product,
                                             Map<LocalDate, java.math.BigDecimal> daily) {
-            availability.addAll(FolioProductAvailabilityHistory.build(product, daily, horizonStart, asOfDate));
+            var input = Map.copyOf(daily);
+            work.submit(() -> FolioProductAvailabilityHistory.build(product, input, horizonStart, asOfDate),
+                    this::stageAvailability);
+        }
+
+        private void stageAvailability(List<FolioProductAvailabilityHistory.Month> rows) {
+            availability.addAll(rows);
             availabilityProducts++;
             if (availability.size() >= STAGING_BATCH_SIZE) flushAvailability();
         }

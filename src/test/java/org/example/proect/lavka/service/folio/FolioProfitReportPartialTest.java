@@ -31,6 +31,26 @@ class FolioProfitReportPartialTest {
                 new FolioProfitReportDao.GrossMarginRow(5,"",false,true,1,new BigDecimal("200"))));
     }
 
+    @Test void independentSectionsOverlapAndPreserveCompleteResponse() {
+        var serial = service.calculate(request, true);
+        var entered = new java.util.concurrent.CountDownLatch(2);
+        var original = dao.findGrossMargins(null, null);
+        when(dao.findGrossMargins(any(), any())).thenAnswer(invocation -> {
+            entered.countDown();
+            assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            return original;
+        });
+        when(dao.masterClassArticleExists(anyString())).thenAnswer(invocation -> {
+            entered.countDown();
+            assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            return true;
+        });
+        service.setSectionReaders(2);
+        var parallel = service.calculate(request, true);
+        assertThat(parallel).usingRecursiveComparison().ignoringFields("calculatedAt").isEqualTo(serial);
+        assertThat(parallel.sections().keySet()).containsExactlyElementsOf(serial.sections().keySet());
+    }
+
     @Test void expenseFailurePreservesGrossInventoryAndMasterClassWithoutInventingZeros() throws Exception {
         when(dao.findPaymentCandidates(any(),any(),anyString()))
                 .thenThrow(new DataAccessResourceFailureException("private SQL and connection details"));
@@ -87,7 +107,10 @@ class FolioProfitReportPartialTest {
         assertThat(report.cities()).allSatisfy(city -> assertThat(city.profit()).isNotNull());
     }
 
-    @Test void grossFailureKeepsExpensesAndDoesNotProduceNegativeExpenseAsProfit() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {1,2})
+    void grossFailureKeepsExpensesAndDoesNotProduceNegativeExpenseAsProfit(int readers) {
+        service.setSectionReaders(readers);
         when(dao.findGrossMargins(any(),any())).thenThrow(new DataAccessResourceFailureException("unavailable"));
         var report = service.calculate(request,false);
         assertThat(report.sections().get("EXPENSES").status()).isEqualTo("AVAILABLE");

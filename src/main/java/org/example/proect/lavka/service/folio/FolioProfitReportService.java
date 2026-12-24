@@ -2,6 +2,7 @@ package org.example.proect.lavka.service.folio;
 
 import org.example.proect.lavka.dao.folio.FolioProfitReportDao;
 import org.example.proect.lavka.dao.folio.FolioProfitReadBudget;
+import org.example.proect.lavka.utils.OrderedWork;
 import org.example.proect.lavka.dto.folio.FolioProfitReportResponse.SectionStatus;
 import org.example.proect.lavka.dao.folio.FolioProfitReportDao.GrossMarginRow;
 import org.example.proect.lavka.dao.folio.FolioProfitReportDao.InventoryMovementRow;
@@ -83,6 +84,12 @@ public class FolioProfitReportService {
     private final FolioProfitReportProperties properties;
     private final FolioProfitTaxSettingsService taxSettingsService;
     private final FolioProfitScopeSettingsService scopeSettingsService;
+    private OrderedWork.Lane sectionReads = new OrderedWork.Lane("profit-read", 1, 3);
+
+    @org.springframework.beans.factory.annotation.Value("${lavka.folio.profit-report.section-readers:1}")
+    void setSectionReaders(int readers) {
+        sectionReads = new OrderedWork.Lane("profit-read", readers, 3);
+    }
 
     public FolioProfitReportService(
             FolioProfitReportDao dao,
@@ -193,10 +200,22 @@ public class FolioProfitReportService {
         if (paymentResolution.problemCount() > 0) warnings.add(warning("EXPENSE_PERIOD_REVIEW_REQUIRED",
                 "Есть повреждённые или смешанные периоды: итог предварительный; см. periodDiagnostics",
                 Map.of("count", paymentResolution.problemCount())));
-        List<GrossMarginRow> grossRows = readSection("GROSS_MARGIN", sections, warnings,
-                () -> dao.findGrossMargins(month.atDay(1), month.plusMonths(1).atDay(1)));
-        MasterClassComputation masterClass = masterClassSection(month, 5, "MASTER_CLASS_ODESA", includeDocuments, sections, warnings,scope.odesaWarehouseIds());
-        MasterClassComputation kyivMasterClass = masterClassSection(month, 1, "MASTER_CLASS_KYIV", includeDocuments, sections, warnings,scope.kyivWarehouseIds());
+        // Do not overlap the large inventory maps. Only bounded independent sections run together.
+        var gross = new SectionBuffer<List<GrossMarginRow>>();
+        var odesaClasses = new SectionBuffer<MasterClassComputation>();
+        var kyivClasses = new SectionBuffer<MasterClassComputation>();
+        sectionReads.run(work -> {
+            work.submit(FolioProfitReadBudget.carry(() -> readSection("GROSS_MARGIN", gross.status, gross.warnings,
+                    () -> dao.findGrossMargins(month.atDay(1), month.plusMonths(1).atDay(1)))), gross::accept);
+            work.submit(FolioProfitReadBudget.carry(() -> masterClassSection(month, 5, "MASTER_CLASS_ODESA",
+                    includeDocuments, odesaClasses.status, odesaClasses.warnings, scope.odesaWarehouseIds())), odesaClasses::accept);
+            work.submit(FolioProfitReadBudget.carry(() -> masterClassSection(month, 1, "MASTER_CLASS_KYIV",
+                    includeDocuments, kyivClasses.status, kyivClasses.warnings, scope.kyivWarehouseIds())), kyivClasses::accept);
+            return null;
+        });
+        List<GrossMarginRow> grossRows = gross.mergeInto(sections, warnings);
+        MasterClassComputation masterClass = odesaClasses.mergeInto(sections, warnings);
+        MasterClassComputation kyivMasterClass = kyivClasses.mergeInto(sections, warnings);
         sections.put("MASTER_CLASS", sections.get("MASTER_CLASS_ODESA")); // historical Odesa alias
         InventoryResult kyivInventory = readSection("INVENTORY_KYIV", sections, warnings, () -> {
             return calculateInventory(month, City.KYIV, scope.kyivStockWarehouseIds(),excludedPaths);
@@ -367,6 +386,21 @@ public class FolioProfitReportService {
                 FolioProfitGrossLines.rows(grossRows, scope.kyivWarehouseIds(), scope.odesaWarehouseIds()),
                 scope,FolioProfitScopeSettingsService.selectedCatalog(scope,capturedScope.catalog())
         );
+    }
+
+    /** One buffer per section. The caller merges warnings and statuses in contract order. */
+    private static final class SectionBuffer<T> {
+        final Map<String, SectionStatus> status = new LinkedHashMap<>();
+        final List<Warning> warnings = new ArrayList<>();
+        private T value;
+
+        void accept(T value) { this.value = value; }
+
+        T mergeInto(Map<String, SectionStatus> statuses, List<Warning> output) {
+            statuses.putAll(status);
+            output.addAll(warnings);
+            return value;
+        }
     }
 
     private MasterClassComputation masterClassSection(YearMonth month, int warehouseId, String section,

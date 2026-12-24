@@ -2,6 +2,7 @@ package org.example.proect.lavka.dao.folio;
 
 import org.springframework.dao.QueryTimeoutException;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 /** Request-local cooperative deadline; JDBC cancellation still depends on driver/network health. */
 public final class FolioProfitReadBudget implements AutoCloseable {
@@ -18,6 +19,19 @@ public final class FolioProfitReadBudget implements AutoCloseable {
         this.clock = clock; this.querySeconds = Math.max(1, querySeconds);
         this.deadline = clock.getAsLong() + Math.max(1, totalSeconds) * 1_000_000_000L;
         this.previous = CURRENT.get(); CURRENT.set(this);
+    }
+    /** Snapshot the original absolute deadline, not a new timeout starting on the worker. */
+    public static <T> Supplier<T> carry(Supplier<T> read) {
+        FolioProfitReadBudget owner = CURRENT.get();
+        return () -> {
+            FolioProfitReadBudget previous = CURRENT.get();
+            try {
+                if (owner == null) CURRENT.remove(); else CURRENT.set(owner);
+                return read.get();
+            } finally {
+                if (previous == null) CURRENT.remove(); else CURRENT.set(previous);
+            }
+        };
     }
     public static int remainingQuerySeconds() {
         var budget = CURRENT.get();

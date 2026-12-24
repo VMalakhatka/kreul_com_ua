@@ -93,8 +93,8 @@ class FolioProductSnapshotServiceTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
-    void stagesBoundedSourceOutputBeforePublishingGeneration(boolean existingFailure) {
+    @org.junit.jupiter.params.provider.CsvSource({"false,1", "true,1", "false,4", "true,4"})
+    void stagesBoundedSourceOutputBeforePublishingGeneration(boolean existingFailure, int workers) {
         FolioProductSnapshotSourceDao source = mock(FolioProductSnapshotSourceDao.class);
         FolioProductSnapshotDao snapshot = mock(FolioProductSnapshotDao.class);
         FolioAccountingPriceDao accounting = mock(FolioAccountingPriceDao.class);
@@ -125,6 +125,7 @@ class FolioProductSnapshotServiceTest {
                 directExecutor(), Clock.fixed(Instant.parse("2026-08-24T12:00:00Z"),
                 ZoneOffset.UTC), transactionManager(), true, 24, 600, 5_000, 3_600);
 
+        service.setComputeWorkers(workers);
         var response = service.request(new FolioProductSnapshotRefreshRequest(5, 24));
 
         assertThat(response.status()).isEqualTo("ACTIVE");

@@ -275,7 +275,7 @@ public class FolioCustomerBalanceSnapshotService {
                         summary.overdueDeferredAmount(),
                         summary.prepaymentAmount(),
                         summary.payableNow(),
-                        LocalDateTime.now(clock),
+                        result.readAt() != null ? result.readAt() : LocalDateTime.now(clock),
                         asOfDate
                 ));
                 int processed = processedClients.incrementAndGet();

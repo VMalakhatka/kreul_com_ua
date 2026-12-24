@@ -3,6 +3,9 @@ package org.example.proect.lavka.dao.folio;
 import com.zaxxer.hikari.HikariDataSource;
 import org.example.proect.lavka.dto.folio.FolioCustomerBalanceResponse.Preorder;
 import org.example.proect.lavka.service.folio.FolioPartnerNotFoundException;
+import org.example.proect.lavka.utils.OrderedWork;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -19,6 +22,7 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -37,9 +41,29 @@ public class FolioCustomerBalanceDao {
     private static final Logger LOG = LoggerFactory.getLogger(FolioCustomerBalanceDao.class);
     private static final long[] DEADLOCK_DELAYS_MS = {500, 1500, 4000};
     private final DataSource dataSource;
+    private final Clock clock;
+    private static final int READ_TIMEOUT_SECONDS = 90;
+    private int readers = 1;
 
-    public FolioCustomerBalanceDao(@Qualifier("folioDataSource") DataSource dataSource) {
+    @Value("${lavka.folio.balance-snapshot.readers:1}")
+    void setReaders(int readers) {
+        int max = dataSource instanceof HikariDataSource pool
+                ? Math.max(1, pool.getMaximumPoolSize() - 2) : 8;
+        if (readers < 1 || readers > max) {
+            throw new IllegalArgumentException("Invalid Folio balance readers; reserve two connections for other work");
+        }
+        this.readers = readers;
+    }
+
+    public FolioCustomerBalanceDao(DataSource dataSource) {
+        this(dataSource, Clock.systemDefaultZone());
+    }
+
+    @Autowired
+    public FolioCustomerBalanceDao(@Qualifier("folioDataSource") DataSource dataSource,
+                                   @Qualifier("folioBalanceClock") Clock clock) {
         this.dataSource = dataSource;
+        this.clock = clock;
     }
 
     public ProcedureResult load(String partnerId,
@@ -108,7 +132,7 @@ public class FolioCustomerBalanceDao {
     }
 
     /**
-     * Loads all filtered partners in one disposable MSSQL session. I_DOLG_DOC has no
+     * Loads filtered partners in disposable MSSQL sessions. I_DOLG_DOC has no
      * all-partners mode, so the canonical procedure is invoked once per candidate,
      * without an HTTP loop or reconnecting for every partner.
      */
@@ -125,8 +149,8 @@ public class FolioCustomerBalanceDao {
     }
 
     /**
-     * Streams partner results through one disposable MSSQL session. This avoids retaining
-     * every client's detailed ledger while a complete snapshot is being generated.
+     * One private session per reader. Only the original thread delivers results to
+     * the snapshot consumer, in candidate order. A single reader preserves the old path.
      */
     public int forEachPartnerBalance(String q,
                                      List<String> types,
@@ -136,6 +160,11 @@ public class FolioCustomerBalanceDao {
                                      Consumer<PartnerBalanceResult> consumer) {
         try (ReadSession session = new ReadSession()) {
             List<PartnerCandidate> candidates = session.read(c -> findPartnerCandidates(c, q, types));
+            if (readers > 1 && !candidates.isEmpty()) {
+                session.close();
+                readParallel(candidates, dateFrom, dateTo, includeServicePayments, consumer);
+                return candidates.size();
+            }
             for (PartnerCandidate candidate : candidates) {
                 ProcedureResult balance = session.read(c -> executeProcedure(
                         c, candidate.shortName(), candidate.name(), dateFrom, dateTo, List.of(), includeServicePayments));
@@ -147,6 +176,34 @@ public class FolioCustomerBalanceDao {
         }
     }
 
+    private void readParallel(List<PartnerCandidate> candidates, LocalDate from, LocalDate to,
+                              boolean payments, Consumer<PartnerBalanceResult> consumer) {
+        ThreadLocal<ReadSession> sessions = ThreadLocal.withInitial(ReadSession::new);
+        // A one-candidate list still needs a worker for session cleanup and timeout handling.
+        LOG.info("[folio.balance] readers={} candidates={}", Math.min(readers, candidates.size()), candidates.size());
+        try (var work = new OrderedWork("folio-balance-read", readers, () -> {
+            sessions.get().close();
+            sessions.remove();
+        }, 300)) {
+            for (PartnerCandidate partner : candidates) {
+                work.submit(() -> {
+                    try {
+                        return sessions.get().read(c -> {
+                            // Timestamp the successful attempt, never the later ordered delivery.
+                            LocalDateTime readAt = LocalDateTime.now(clock);
+                            var balance = executeProcedure(c, partner.shortName(), partner.name(),
+                                    from, to, List.of(), payments, READ_TIMEOUT_SECONDS);
+                            return new PartnerBalanceResult(partner, balance, readAt);
+                        });
+                    } catch (SQLException failure) {
+                        throw new UncategorizedSQLException("Read Folio customer debtors", CALL_SQL, failure);
+                    }
+                }, consumer);
+            }
+            work.drain();
+        }
+    }
+
     private ProcedureResult executeProcedure(Connection connection,
                                              String partnerId,
                                              String partnerName,
@@ -154,12 +211,20 @@ public class FolioCustomerBalanceDao {
                                              LocalDate dateTo,
                                              List<Integer> warehouseIds,
                                              boolean includeServicePayments) throws SQLException {
+        return executeProcedure(connection, partnerId, partnerName, dateFrom, dateTo,
+                warehouseIds, includeServicePayments, 0);
+    }
+
+    private ProcedureResult executeProcedure(Connection connection, String partnerId, String partnerName,
+                                             LocalDate dateFrom, LocalDate dateTo, List<Integer> warehouseIds,
+                                             boolean includeServicePayments, int timeout) throws SQLException {
         List<RawRow> rows = new ArrayList<>();
         BigDecimal openingBalance;
         BigDecimal openingCurrencyBalance;
         String openingCurrencyCode;
 
         try (CallableStatement statement = connection.prepareCall(CALL_SQL)) {
+            if (timeout > 0) statement.setQueryTimeout(timeout);
             bind(statement, partnerId, dateFrom, dateTo, warehouseIds, includeServicePayments);
 
             boolean hasResult = statement.execute();
@@ -191,12 +256,17 @@ public class FolioCustomerBalanceDao {
                 openingCurrencyBalance,
                 openingCurrencyCode,
                 List.copyOf(rows),
-                loadPreorders(connection, partnerId, dateTo, warehouseIds)
+                loadPreorders(connection, partnerId, dateTo, warehouseIds, timeout)
         );
     }
 
     List<Preorder> loadPreorders(
             Connection connection, String partnerId, LocalDate asOf, List<Integer> warehouses) throws SQLException {
+        return loadPreorders(connection, partnerId, asOf, warehouses, 0);
+    }
+
+    private List<Preorder> loadPreorders(Connection connection, String partnerId, LocalDate asOf,
+                                         List<Integer> warehouses, int timeout) throws SQLException {
         String sql = "SELECT n.UNICUM_NUM, n.N_PLAT_POR, n.DATE_P_POR, n.ID_SCLAD, n.SUM_POR, n.L_CP2_PLAT "
                 + "FROM dbo.SCL_NAKL n WITH (NOLOCK) WHERE n.BRIEFORG = ? AND "
                 + FolioPreorderRule.PREDICATE + " AND n.DATE_P_POR >= ? AND n.DATE_P_POR < ?";
@@ -208,6 +278,7 @@ public class FolioCustomerBalanceDao {
         sql += " ORDER BY n.DATE_P_POR, n.UNICUM_NUM";
         var result = new ArrayList<Preorder>();
         try (var statement = connection.prepareStatement(sql)) {
+            if (timeout > 0) statement.setQueryTimeout(timeout);
             statement.setString(1, partnerId);
             statement.setTimestamp(2, java.sql.Timestamp.valueOf(asOf.minusMonths(6).atStartOfDay()));
             statement.setTimestamp(3, java.sql.Timestamp.valueOf(asOf.plusDays(1).atStartOfDay()));
@@ -260,6 +331,7 @@ public class FolioCustomerBalanceDao {
         sql.append(" ORDER BY N_USER");
 
         try (PreparedStatement statement = connection.prepareStatement(sql.toString())) {
+            if (readers > 1) statement.setQueryTimeout(READ_TIMEOUT_SECONDS);
             for (int i = 0; i < params.size(); i++) {
                 statement.setString(i + 1, params.get(i));
             }
@@ -468,8 +540,12 @@ public class FolioCustomerBalanceDao {
 
     public record PartnerBalanceResult(
             PartnerCandidate partner,
-            ProcedureResult balance
+            ProcedureResult balance,
+            LocalDateTime readAt
     ) {
+        public PartnerBalanceResult(PartnerCandidate partner, ProcedureResult balance) {
+            this(partner, balance, null);
+        }
     }
 
     public record RawRow(

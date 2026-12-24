@@ -53,8 +53,10 @@ class MsToWpImageSyncServiceTest {
         when(wp.findIdsBySkus(List.of("SKU-1"))).thenReturn(Map.of("SKU-1", 101L));
     }
 
-    @Test
-    void completeBundleReplacesGalleryInFolioOrder() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {1,4})
+    void completeBundleReplacesGalleryInFolioOrder(int readers) {
+        service.setGalleryReaders(readers);
         when(folio.findImagesBundleBySku("SKU-1")).thenReturn(new CardTovExportDaoImpl.MsImagesBundle(
                 "SKU-1", "Product", "main.jpg",
                 List.of(
@@ -65,6 +67,16 @@ class MsToWpImageSyncServiceTest {
         index("main.jpg", 1L);
         index("gallery-2.jpg", 2L);
         index("gallery-3.jpg", 3L);
+        if (readers > 1) {
+            var laterChecked = new java.util.concurrent.CountDownLatch(1);
+            org.mockito.Mockito.doAnswer(invocation -> {
+                var file = invocation.getArgument(0, S3MediaIndexDao.Row.class).fullKey();
+                if (file.endsWith("gallery-3.jpg")) laterChecked.countDown();
+                if (file.endsWith("gallery-2.jpg"))
+                    assertThat(laterChecked.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                return null;
+            }).when(s3).assertPhysicalObject(any());
+        }
 
         service.syncFromMs(List.of("SKU-1"), "all", 0, 1, false);
 
@@ -81,8 +93,10 @@ class MsToWpImageSyncServiceTest {
         verify(s3).reconcileLinksForSku(eq("SKU-1"), any(), eq(true), eq(true));
     }
 
-    @Test
-    void missingGalleryFileAddsResolvedImagesWithoutDeletingWooRemainder() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {1,4})
+    void missingGalleryFileAddsResolvedImagesWithoutDeletingWooRemainder(int readers) {
+        service.setGalleryReaders(readers);
         when(folio.findImagesBundleBySku("SKU-1")).thenReturn(new CardTovExportDaoImpl.MsImagesBundle(
                 "SKU-1", "Product", "main.jpg",
                 List.of(

@@ -8,6 +8,7 @@ import org.example.proect.lavka.dao.CardTovExportDaoImpl;
 import org.example.proect.lavka.dao.wp.S3MediaIndexDao;
 import org.example.proect.lavka.dao.wp.WpProductDao;
 import org.example.proect.lavka.utils.AttachmentNaming;
+import org.example.proect.lavka.utils.OrderedWork;
 import org.example.proect.lavka.wp_object.ImageAttachment;
 import org.example.proect.lavka.wp_object.ProductRef;
 import org.slf4j.Marker;
@@ -31,10 +32,33 @@ public class MsToWpImageSyncService {
     private final S3MediaIndexService s3;
     private final AttachmentNaming naming;
     private final LavkaLocationsClient mediaClient;
+    private OrderedWork.Lane galleryReads = new OrderedWork.Lane("gallery-read", 1, 8);
+
+    @org.springframework.beans.factory.annotation.Value("${lavka.media.gallery-readers:1}")
+    void setGalleryReaders(int workers) {
+        galleryReads = new OrderedWork.Lane("gallery-read", workers, 8);
+    }
+
+    private record CheckedImage(String fileName, ImageAttachment image, Exception error) {}
+
+    private CheckedImage checkGalleryImage(ProductRef product, String name) {
+        try {
+            var image = ImageAttachment.fromProductAndFile(product, name, s3dao, s3, naming);
+            verifyIndexedObject(image);
+            return new CheckedImage(name, image, null);
+        } catch (Exception failure) {
+            return new CheckedImage(name, null, failure);
+        }
+    }
 
     public Map<String,Object> syncFromMs(List<String> skus,
                                          String mode, int galleryStartPos,
                                          int limitPerSku, boolean dry) {
+        return galleryReads.run(work -> syncFromMs(skus, mode, galleryStartPos, limitPerSku, dry, work));
+    }
+
+    private Map<String,Object> syncFromMs(List<String> skus, String mode, int galleryStartPos,
+                                          int limitPerSku, boolean dry, OrderedWork work) {
         final String reqId = java.util.UUID.randomUUID().toString();
         MDC.put("reqId", reqId);
         MDC.put("mode", String.valueOf(mode));
@@ -134,10 +158,11 @@ public class MsToWpImageSyncService {
                     if (includeGallery) {
                         int pos = 1;
                         Set<String> desiredKeys = new HashSet<>();
-                        for (var g : gallery) {
+                        // Only reads overlap. Deduplication, positions, diagnostics and Woo writes stay ordered.
+                        for (var g : work.map(gallery, file -> checkGalleryImage(pref, file.fileName()))) {
                             try {
-                                var img = ImageAttachment.fromProductAndFile(pref, g.fileName(), s3dao, s3, naming);
-                                verifyIndexedObject(img);
+                                if (g.error() != null) throw g.error();
+                                var img = g.image();
                                 if (!desiredKeys.add(img.getS3Key())) {
                                     throw new IllegalStateException("Duplicate gallery object in Folio bundle: " + img.getS3Key());
                                 }
