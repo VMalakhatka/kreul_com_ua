@@ -20,9 +20,9 @@ import static org.assertj.core.api.Assertions.*;
 class FolioInternalReservationMariaDbTest {
     @Test void stagesPublishesQueriesAndReplacesCurrentReservationsAtomically() throws Exception {
         var source = new DriverManagerDataSource("jdbc:mariadb://127.0.0.1:"
-                + System.getenv("FOLIO_INTERNAL_TEST_PORT") + "/availability_test", "root", "");
+                + System.getenv("FOLIO_INTERNAL_TEST_PORT") + "/reservation_test", "root", "");
         var jdbc = new JdbcTemplate(source);
-        assertThat(jdbc.queryForObject("SELECT DATABASE()", String.class)).isEqualTo("availability_test");
+        assertThat(jdbc.queryForObject("SELECT DATABASE()", String.class)).isEqualTo("reservation_test");
         try (var connection = source.getConnection()) {
             for (String name : List.of("V8__folio_product_source_and_economic_snapshots.sql",
                     "V9__folio_product_movement_snapshot.sql", "V10__folio_product_snapshot_bounded_staging.sql",

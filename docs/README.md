@@ -9,6 +9,8 @@ Verified against the current repository structure: 2026-09-06.
 
 ## Find the Right Document
 
+- [Isolated full-JVM rehearsal and Git build](VPS-REHEARSAL.md) for the new VPS.
+
 | Need | Source |
 |---|---|
 | Understand or change an HTTP contract | The matching file in [`api/`](api/) and the current controller/DTO/service |

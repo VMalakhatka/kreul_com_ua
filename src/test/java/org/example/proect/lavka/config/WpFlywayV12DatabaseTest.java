@@ -62,8 +62,11 @@ class WpFlywayV12DatabaseTest {
         Assumptions.assumeTrue("MariaDB".equals(engine));
         legacy().target("18").load().migrate();
         var before=jdbc.queryForList("SELECT version,type,script,checksum,success FROM flyway_schema_history ORDER BY installed_rank");
+        // A strict V20 validation cannot pass before the two pending migrations run.
+        runtime("18").validate();
         var latest=runtime("20");
-        latest.validate();
+        assertThat(latest.info().pending()).extracting(m -> m.getVersion().getVersion())
+                .containsExactly("19", "20");
         assertThat(latest.migrate().migrationsExecuted).isEqualTo(2);
         assertThat(jdbc.queryForList("SELECT version,type,script,checksum,success FROM flyway_schema_history WHERE installed_rank<=18 ORDER BY installed_rank"))
                 .isEqualTo(before);

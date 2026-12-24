@@ -28,7 +28,7 @@ class FolioProfitHistoryMariaDbTest {
     FolioProfitHistoryDao dao;
     JdbcTemplate jdbc;
 
-    @Configuration
+    // Registered explicitly by this test only. Do not expose this fixture to application scanning.
     @EnableTransactionManagement(proxyTargetClass=true)
     static class Config {
         @Bean DataSource dataSource() {

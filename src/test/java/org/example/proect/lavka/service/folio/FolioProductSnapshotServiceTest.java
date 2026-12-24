@@ -43,6 +43,30 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class FolioProductSnapshotServiceTest {
+    @Test
+    void failedSourceLookupAndRejectedSubmissionBothAllowRetryWithoutRestart() {
+        var source = mock(FolioProductSnapshotSourceDao.class);
+        var snapshot = mock(FolioProductSnapshotDao.class);
+        var executor = mock(TaskExecutor.class);
+        when(source.currentDatabaseName()).thenThrow(new IllegalStateException("source unavailable"))
+                .thenReturn("Paint_Ua");
+        when(snapshot.latest()).thenReturn(Optional.empty());
+        org.mockito.Mockito.doThrow(new java.util.concurrent.RejectedExecutionException())
+                .doNothing().when(executor).execute(any(Runnable.class));
+        var service = new FolioProductSnapshotService(source, snapshot, mock(FolioAccountingPriceDao.class),
+                new FolioProductEconomicsCalculator(), executor, Clock.systemUTC(),
+                transactionManager(), true, 24, 600, 5_000, 3_600);
+        var request = new FolioProductSnapshotRefreshRequest(5, 24);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> service.request(request));
+        verify(executor, never()).execute(any(Runnable.class));
+        org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.RejectedExecutionException.class,
+                () -> service.request(request));
+        assertThat(service.status().running()).isFalse();
+        assertThat(service.request(request).accepted()).isTrue();
+        assertThat(service.request(request).accepted()).isFalse();
+        verify(executor, org.mockito.Mockito.times(2)).execute(any(Runnable.class));
+    }
+
 
     @Test
     void persistedBuildingGenerationIsReportedAsInterruptedAfterRestart() {

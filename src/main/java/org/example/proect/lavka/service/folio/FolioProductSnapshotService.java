@@ -104,19 +104,22 @@ public class FolioProductSnapshotService {
         if (!running.compareAndSet(false, true)) {
             return withAccepted(status(), false);
         }
-        int warehouseId = request.warehouseId();
-        int horizonMonths = request.effectiveHorizonMonths(defaultHorizonMonths);
-        String sourceDatabase = sourceDao.currentDatabaseName();
-        LocalDateTime started = LocalDateTime.now(clock);
-        live.set(new FolioProductSnapshotStatusResponse(
-                true, true, true, null, "QUEUED", "QUEUED",
-                sourceDatabase, warehouseId, horizonMonths, ANALYTICS_SCHEMA_VERSION, started, null,
-                0, 0, 0, 0, 0, 0, 0, 0, null,
-                null, null, null, null, null));
+        var previousStatus = live.get();
         try {
+            int warehouseId = request.warehouseId();
+            int horizonMonths = request.effectiveHorizonMonths(defaultHorizonMonths);
+            String sourceDatabase = sourceDao.currentDatabaseName();
+            LocalDateTime started = LocalDateTime.now(clock);
+            live.set(new FolioProductSnapshotStatusResponse(
+                    true, true, true, null, "QUEUED", "QUEUED",
+                    sourceDatabase, warehouseId, horizonMonths, ANALYTICS_SCHEMA_VERSION, started, null,
+                    0, 0, 0, 0, 0, 0, 0, 0, null,
+                    null, null, null, null, null));
             executor.execute(() -> run(sourceDatabase, warehouseId, horizonMonths, started));
             return live.get();
         } catch (RuntimeException e) {
+            // Submission failed before a worker took ownership. Do not leave a phantom QUEUED state.
+            live.set(previousStatus);
             running.set(false);
             throw e;
         }
