@@ -13,6 +13,17 @@ import java.util.*;
     public class StockQueryQuantytiService {
         private final SclArtcDao sclArtcDao;
 
+        public static final class AmbiguousStock extends IllegalStateException {
+            private final List<Integer> indexes;
+
+            private AmbiguousStock(long location, List<Integer> indexes) {
+                super("STOCK_SKU_AMBIGUOUS: location=" + location + ", positions=" + indexes.size());
+                this.indexes = List.copyOf(indexes);
+            }
+
+            public List<Integer> indexes() { return indexes; }
+        }
+
         public StockQueryResponse resolve(StockQueryRequest req) {
             if (req.skus() == null || req.skus().isEmpty()) {
                 return new StockQueryResponse(List.of());
@@ -32,6 +43,8 @@ import java.util.*;
             Set<Long> locations = new HashSet<>();
             Map<String, Map<Long, Integer>> acc = new HashMap<>();
 
+            Set<String> conflicts = new HashSet<>();
+            Long firstConflict = null;
             for (StockQueryRequest.LocationCodes loc : req.locations()) {
                 if (!locations.add(loc.id())) {
                     throw new IllegalArgumentException("STOCK_LOCATION_AMBIGUOUS: " + loc.id());
@@ -50,10 +63,18 @@ import java.util.*;
                     Integer old = acc.computeIfAbsent(key, k -> new HashMap<>())
                             .putIfAbsent(loc.id(), r.freeQty());
                     if (old != null) {
-                        throw new IllegalStateException("STOCK_SKU_AMBIGUOUS: location=" + loc.id()
-                                + ", key=" + diagnostic(key));
+                        if (firstConflict == null) firstConflict = loc.id();
+                        conflicts.add(key);
                     }
                 }
+            }
+
+            if (!conflicts.isEmpty()) {
+                List<Integer> indexes = new ArrayList<>();
+                for (int i = 0; i < req.skus().size(); i++) {
+                    if (conflicts.contains(stockKey(req.skus().get(i)))) indexes.add(i);
+                }
+                throw new AmbiguousStock(firstConflict, indexes);
             }
 
             // собрать ответ в порядке запроса

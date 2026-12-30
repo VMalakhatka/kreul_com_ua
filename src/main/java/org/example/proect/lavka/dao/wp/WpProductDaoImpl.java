@@ -147,6 +147,24 @@ public class WpProductDaoImpl extends AbstractRetryingDao implements WpProductDa
         WHERE sku.meta_key = '_sku'
         """;
 
+    @Override
+    public List<SeenItem> collectById(int limit, long afterId) {
+        return withRetry("wp.collectById", () -> wpNamedJdbc.query(PRODUCT_STATE + """
+                AND sku.meta_value <> '' AND p.ID > :after
+                ORDER BY p.ID ASC LIMIT :lim
+                """, Map.of("after", afterId, "lim", limit), WpProductDaoImpl::productState));
+    }
+
+    @Override
+    public List<SeenItem> inventoryForSync() {
+        return withRetry("wp.inventoryForSync", () -> jdbc.query("""
+                SELECT p.ID, sku.meta_value
+                FROM wp_posts p JOIN wp_postmeta sku ON sku.post_id=p.ID
+                WHERE p.post_type='product' AND sku.meta_key='_sku' AND sku.meta_value <> ''
+                ORDER BY p.ID ASC
+                """, (rs, i) -> new SeenItem(rs.getString(2), "", rs.getLong(1))));
+    }
+
     private static SeenItem productState(ResultSet rs, int row) throws SQLException {
         return new SeenItem(rs.getString("sku"), rs.getString("hash"), rs.getLong("post_id"),
                 rs.getString("post_status"), rs.getString("auto_draft"));

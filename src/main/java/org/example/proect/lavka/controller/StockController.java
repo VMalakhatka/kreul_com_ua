@@ -29,6 +29,12 @@ public class StockController {
     public StockQueryResponse queryStocks(@RequestBody StockQueryRequest req) {
         return stockService.resolve(req);
     }
+    @ExceptionHandler(StockQueryQuantytiService.AmbiguousStock.class)
+    public ResponseEntity<?> ambiguousStock(StockQueryQuantytiService.AmbiguousStock error) {
+        return ResponseEntity.status(409).body(java.util.Map.of(
+                "code", "STOCK_SKU_AMBIGUOUS", "indexes", error.indexes()));
+    }
+
     // StockController.java (фрагмент)
     @PostMapping("/stock/movements")
     public ResponseEntity<?> movements(@RequestBody StockMovementRequest req) {

@@ -70,6 +70,21 @@ class StockQueryQuantytiServiceTest {
         }
     }
 
+    @Test void conflictResponseContainsOnlyOffsetsAcrossBothGroupsAndRepeatedInputs() {
+        var request = new StockQueryRequest(List.of("A","B","C","A"), List.of(north, south));
+        when(dao.findFreeBySkus(eq(Set.of(1,7)), any())).thenReturn(List.of(
+                new StockRow("A", 0), new StockRow("A ", 3), new StockRow("B", 8)));
+        when(dao.findFreeBySkus(eq(Set.of(5,15,20)), any())).thenReturn(List.of(
+                new StockRow("C", 2), new StockRow(" C", 2)));
+        var err = catchThrowableOfType(() -> service.resolve(request), StockQueryQuantytiService.AmbiguousStock.class);
+        assertThat(err.indexes()).containsExactly(0, 2, 3);
+        var controller = new org.example.proect.lavka.controller.StockController(service, null, null, null);
+        var response = controller.ambiguousStock(err);
+        assertThat(response.getStatusCode().value()).isEqualTo(409);
+        assertThat((Object)response.getBody()).isEqualTo(java.util.Map.of(
+                "code", "STOCK_SKU_AMBIGUOUS", "indexes", List.of(0, 2, 3)));
+    }
+
     @Test void unexpectedDatabaseAliasDoesNotTurnIntoZeroAndDuplicateLocationsCannotDoubleTotals() {
         when(dao.findFreeBySkus(Set.of(1, 7), List.of("A"))).thenReturn(List.of(new StockRow("a", 9)));
         assertThatThrownBy(() -> service.resolve(new StockQueryRequest(List.of("A"), List.of(north))))

@@ -23,3 +23,13 @@ spellings so ambiguous rows cannot silently add to stock or turn into zero.
 An empty key, different requested spellings for one key, an unexpected SQL key,
 duplicate location ID or multiple aggregates per location/key aborts the response.
 Do not apply a failed batch as zero stock. Price rules and stored SKUs are unchanged.
+
+
+## Ambiguous stock groups
+
+POST /admin/stock/stock/query returns HTTP 409 with code STOCK_SKU_AMBIGUOUS
+and indexes (unique zero-based input positions, including repeated occurrences)
+when a warehouse group produces multiple rows for one key. No quantities are returned.
+Never sum these rows or infer zero. A checkpointed full pull may exclude exactly
+those positions, re-query the remainder once, and flag the run incomplete until
+the disputed records have been reviewed. Other errors still reject the whole page.

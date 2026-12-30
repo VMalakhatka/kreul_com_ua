@@ -104,6 +104,48 @@ public class CardTovExportService {
     }
 
     public DiffResult diffPage(String afterSku, int limit, List<ItemHash> seen, boolean forceRefresh) {
+        return diffPage(afterSku, limit, seen, forceRefresh, false);
+    }
+
+    DiffResult compareExisting(List<ItemHash> seen, boolean forceRefresh) {
+        if (seen.isEmpty()) throw new IllegalArgumentException("EMPTY_WOO_WINDOW");
+        return diffPage(null, seen.size(), seen, forceRefresh, true);
+    }
+
+    // Advance on the complete, deterministic source list, never on a shrinking set of missing SKUs.
+    DiffResult diffAdditions(String cursor, int limit) {
+        var source = new ArrayList<>(dao.listExportSkusForDraftGuard());
+        if (source.isEmpty()) throw new FullSyncSku.Conflict("FULL_SYNC_EMPTY_SOURCE", "source");
+        uniqueKeys(source);
+        Collections.sort(source);
+        String fingerprint = CatalogCursor.sourceFingerprint(source);
+        int index = 0;
+        if (!CatalogCursor.ADD.equals(cursor)) {
+            String[] parts = cursor.split("\\.");
+            index = Integer.parseInt(parts[1]);
+            if (index >= source.size() || !fingerprint.equals(parts[2]))
+                throw new FullSyncSku.Conflict("FULL_SYNC_SKU_SOURCE_CHANGED", "source");
+        }
+        Set<String> existing = uniqueKeys(wpProductDao.inventoryForSync().stream().map(SeenItem::sku).toList());
+        List<String> missing = new ArrayList<>();
+        while (index < source.size() && missing.size() < limit) {
+            String sku = source.get(index++);
+            if (!existing.contains(FullSyncSku.key(sku))) missing.add(sku);
+        }
+        boolean last = index == source.size();
+        String next = "A1." + index + "." + fingerprint;
+        Set<String> occupied = existingCreateKeys(missing);
+        missing.removeIf(sku -> occupied.contains(FullSyncSku.key(sku)));
+        if (missing.isEmpty()) return new DiffResult(next, last, List.of(), List.of(), List.of());
+        var cards = matchedSourceCards(missing);
+        if (cards.size() != missing.size())
+            throw new FullSyncSku.Conflict("FULL_SYNC_SKU_SOURCE_CHANGED", "cards");
+        return new DiffResult(next, last, List.of(), List.of(),
+                mapCards(cards, ensureCategoriesForDtos(cards)));
+    }
+
+    private DiffResult diffPage(String afterSku, int limit, List<ItemHash> seen, boolean forceRefresh,
+                                boolean wooOnly) {
         long t0 = System.currentTimeMillis();
         int seenSize = (seen == null ? 0 : (int) seen.stream().filter(Objects::nonNull).count());
         log.info(OPS, "[export.diff] req afterSku={} limit={} seen={} forceRefresh={}",
@@ -137,6 +179,7 @@ public class CardTovExportService {
 
             // Пустое окно Woo → обычная страница
             if (wooSkusNorm.isEmpty()) {
+                if (wooOnly) throw new IllegalStateException("EMPTY_WOO_KEYS");
                 log.info(OPS, "[export.diff] woo-empty → fallback to page()");
                 var page = page(afterSku, limit);
                 long dtEmpty = System.currentTimeMillis() - t0;
@@ -171,6 +214,7 @@ public class CardTovExportService {
             remainingNorm.removeAll(toDeleteRaw.stream().map(FullSyncSku::key).collect(Collectors.toSet()));
 
             if (remainingNorm.isEmpty()) {
+                if (wooOnly) return new DiffResult(null, true, List.of(), toDeleteRaw, List.of());
                 // Если после удаления никого не осталось → нет UPDATE, только ADD
                 int cap = Math.min(1000, Math.max(1, limit));
                 int capPlus1 = cap + 1;
@@ -214,6 +258,7 @@ public class CardTovExportService {
                     .filter(o -> forceRefresh || !Objects.equals(o.hash(), wooHashByNorm.get(FullSyncSku.key(o.sku()))))
                     .toList();
             checkUpdateAliases(toUpdateFull.stream().map(CardTovExportOutDto::sku).toList());
+            if (wooOnly) return new DiffResult(null, true, toUpdateFull, toDeleteRaw, List.of());
 
             if (!toUpdateFull.isEmpty()) {
                 List<CardTovExportOutDto> sampleUp = toUpdateFull.size() > 20 ? toUpdateFull.subList(0, 20) : toUpdateFull;

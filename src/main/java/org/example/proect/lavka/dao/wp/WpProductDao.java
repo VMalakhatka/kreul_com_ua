@@ -17,6 +17,10 @@ public interface WpProductDao {
      */
     List<SeenItem> collectSeenWindow(int limit, String cursorAfter);
 
+    List<SeenItem> collectById(int limit, long afterId);
+
+    List<SeenItem> inventoryForSync();
+
     List<String> listManagedSkusForDraftGuard();
 
     List<SeenItem> findPublicationTargets(Collection<Long> ids);

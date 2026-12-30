@@ -21,28 +21,30 @@ class SyncDurableChunkTest {
         when(woo.withoutWriteRetries(any())).thenAnswer(i -> ((Supplier<?>)i.getArgument(0)).get());
         when(woo.requireUnitAttributeId()).thenReturn(87L);
         when(woo.upsertProductsBatchOnce(any())).thenReturn(new WooApiClient.WooBatchResult(0,1,0));
-        when(wp.collectSeenWindow(anyInt(),any())).thenReturn(List.of(new SeenItem("P-1","old",100L)));
+        when(wp.collectById(anyInt(),anyLong())).thenReturn(List.of(new SeenItem("P-1","old",100L)));
+        when(wp.inventoryForSync()).thenReturn(List.of(new SeenItem("P-1","old",100L)));
         when(woo.readProductAttributes(any())).thenReturn(Map.of(100L,List.of()));
-        when(cards.diffPage(any(),anyInt(),anyList(),anyBoolean())).thenReturn(new CardTovExportService.DiffResult(
+        when(cards.compareExisting(anyList(),anyBoolean())).thenReturn(new CardTovExportService.DiffResult(
                 "P-1",true,List.of(SyncServiceUnitAttributeTest.dto("P-1","80ml")),List.of(),List.of()));
     }
     @Test void boundedWindowAndWritesNeverUseLegacyRetryPath() {
         var result=sync.runDurableChunk(50,"!",false,false);
-        verify(wp).collectSeenWindow(51,"!"); verify(woo).upsertProductsBatchOnce(any());
+        verify(wp).collectById(51,0L); verify(woo).upsertProductsBatchOnce(any());
         verify(woo,never()).upsertProductsBatch(any()); assertThat(result.exhausted()).isFalse();
     }
     @Test void ambiguousNormalizedLookaheadFailsBeforeFolioReadOrWooWrite() {
-        when(wp.collectSeenWindow(anyInt(),any())).thenReturn(List.of(
+        when(wp.collectById(anyInt(),anyLong())).thenReturn(List.of(
                 new SeenItem("P-1","old",100L),new SeenItem(" P-1\u00a0","old",101L)));
         assertThatThrownBy(() -> sync.runDurableChunk(1,"!",false,false))
                 .hasMessageContaining("WOO_PRODUCT_MATCH_AMBIGUOUS");
         verifyNoInteractions(cards,woo,locations);
     }
     @Test void emptyWooStillReadsAndCreatesFolioTail() {
-        when(wp.collectSeenWindow(anyInt(),any())).thenReturn(List.of());
-        when(cards.diffPage(any(),anyInt(),anyList(),anyBoolean())).thenReturn(new CardTovExportService.DiffResult(
+        when(wp.collectById(anyInt(),anyLong())).thenReturn(List.of());
+        when(wp.inventoryForSync()).thenReturn(List.of());
+        when(cards.diffAdditions(eq("A1"),anyInt())).thenReturn(new CardTovExportService.DiffResult(
                 "Z",true,List.of(),List.of(),List.of(SyncServiceUnitAttributeTest.dto("Z","80ml"))));
-        var result=sync.runDurableChunk(50,"P-1",false,false);
+        var result=sync.runDurableChunk(50,"!",false,false);
         assertThat(result.exhausted()).isTrue(); verify(woo).upsertProductsBatchOnce(any());
     }
     @Test void transportAndTruncatedReceiptsAreNeverAutomaticallyReplayed() {
@@ -57,7 +59,8 @@ class SyncDurableChunkTest {
         assertThat(sync.runDurableChunk(50,"!",false,false).errors()).hasSize(1);
     }
     @Test void paddedWooSkuUpdatesExistingIdWithoutCreatingDuplicate() {
-        when(wp.collectSeenWindow(anyInt(),any())).thenReturn(List.of(new SeenItem(" P-1 ","old",100L)));
+        when(wp.collectById(anyInt(),anyLong())).thenReturn(List.of(new SeenItem(" P-1 ","old",100L)));
+        when(wp.inventoryForSync()).thenReturn(List.of(new SeenItem(" P-1 ","old",100L)));
         sync.runDurableChunk(50,"!",false,true);
         var capture=org.mockito.ArgumentCaptor.forClass(Map.class); verify(woo).upsertProductsBatchOnce(capture.capture());
         assertThat(capture.getValue().toString()).contains("id=100").doesNotContain("create=[{");

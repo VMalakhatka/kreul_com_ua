@@ -39,13 +39,12 @@ handling. Public API excludes token, internal request and worker identity.
 
 ## Execution and Meaning of Counts
 
-One Java worker reads bounded Woo windows (up to 100) and Folio diff additions
-(up to the same size); writes are subdivided into batches of at most 25 items.
-The existing diff can revisit a Woo comparison window while draining additions;
-`processed` counts comparisons plus additions, not a unique-catalogue total or a
-percentage. The configured limit is a safety budget checked after a chunk and can
-be exceeded by the final bounded diff window. `PAUSED_LIMIT` is not catalogue end.
-The Folio tail is processed even when no Woo products remain. Normal runs retain
+One Java worker scans existing Woo IDs once in bounded windows of up to 100,
+then handles Folio additions in a separate pass of the same maximum size.
+Writes are subdivided into batches of at most 25 items. The processed count
+includes existing comparisons and proposed creations. A final checkpoint with
+zero proposed creations can still be necessary. PAUSED_LIMIT indicates the
+safety budget was reached before completion. Normal runs retain
 hash-based skipping; force refresh ignores hashes. Dry run does not write products
 or category descriptions; existing diff category-path resolution may create missing
 categories, as in the legacy preview. Do not describe this as an entirely read-only
@@ -83,7 +82,19 @@ this job; WordPress validates job identity and request fields before unlocking.
 
 ## SKU matching and publication guard
 
-Raw Folio and Woo SKUs remain the source of paging cursors. Only for identity,
+Start a new durable job with the default cursor or "!" only. The worker scans Woo by
+ascending product ID. W1 checkpoints carry the last ID, initial inventory fingerprint
+and cumulative fingerprint of the ordered (ID, raw SKU) pairs. A skipped row, duplicate
+identity or inventory drift fails the job before the creation pass. A1 checkpoints
+advance within the complete sorted Folio SKU list, checking its fingerprint on resume.
+The list of missing products can shrink without shifting that position. A final additions
+pass is required even if every existing card was seen. Keep checkpoints opaque.
+Drain active and paused jobs before upgrade or rollback. Never resume a legacy SKU
+checkpoint under W1, or send W1/A1 to an older worker. Inspect prior writes and
+create a fresh job after resolving a failed checkpoint. The standalone legacy diff
+endpoint retains its old SKU semantics.
+
+Only for identity,
 leading/trailing spaces are trimmed and runs of spaces, tabs, CR/LF and NBSP
 become one space. For example, Folio `ЯЯЖ-НАБОР НД №  7` updates the existing
 Woo `ЯЯЖ-НАБОР НД № 7` by product ID without rewriting its SKU. Set № 8 remains

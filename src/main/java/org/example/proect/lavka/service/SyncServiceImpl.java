@@ -44,9 +44,13 @@ public class SyncServiceImpl implements SyncService {
     public org.example.proect.lavka.dto.sync.SyncChunkResult runDurableChunk(
             int size, String after, boolean dry, boolean force) {
         if (size < 1 || size > 100) throw new IllegalArgumentException("INVALID_CHUNK_SIZE");
-        List<SeenItem> raw = at(READ_WOO_WINDOW, () -> wpProductDao.collectSeenWindow(size + 1, after));
+        boolean adding = CatalogCursor.additions(after);
+        List<SeenItem> raw = adding ? List.of() : at(READ_WOO_WINDOW,
+                () -> wpProductDao.collectById(size + 1, CatalogCursor.afterId(after)));
         Map<String, Long> updateIdsBySku = indexWooUpdateIds(raw);
         List<SeenItem> seen = raw.stream().limit(size).toList();
+        String checkpoint = adding ? after : at(READ_WOO_WINDOW, () ->
+                CatalogCursor.advance(after, seen, raw.size() > size, wpProductDao::inventoryForSync));
         long unitId = at(CHECK_WOO_SCHEMA, () -> {
             wooApiClient.requireFullSyncSupplierSupport();
             return wooApiClient.requireUnitAttributeId();
@@ -54,7 +58,8 @@ public class SyncServiceImpl implements SyncService {
         var attributes = at(READ_WOO_ATTRIBUTES, () -> wooApiClient.readProductAttributes(
                 seen.stream().map(SeenItem::postId).toList()));
         var diff = at(COMPARE_CATALOG, () -> wooApiClient.withoutWriteRetries(() ->
-                cardTovExportService.diffPage(after, size, seen.stream()
+                seen.isEmpty() ? cardTovExportService.diffAdditions(checkpoint, size)
+                        : cardTovExportService.compareExisting(seen.stream()
                 .map(SyncServiceImpl::comparisonItem).toList(), force)));
         List<CardTovExportOutDto> updates = nzList(diff.toUpdateFull());
         List<CardTovExportOutDto> creates = nzList(diff.toCreateFull());
@@ -116,7 +121,7 @@ public class SyncServiceImpl implements SyncService {
         // An empty Woo window still needs the Folio tail, including a completely empty Woo catalogue.
         boolean exhausted = seen.isEmpty() && diff.last();
         return new org.example.proect.lavka.dto.sync.SyncChunkResult(seen.size() + creates.size(),
-                created, updated, drafted, diff.nextAfter() == null ? after : diff.nextAfter(), exhausted, List.copyOf(errors));
+                created, updated, drafted, seen.isEmpty() ? diff.nextAfter() : checkpoint, exhausted, List.copyOf(errors));
     }
 
     @Override

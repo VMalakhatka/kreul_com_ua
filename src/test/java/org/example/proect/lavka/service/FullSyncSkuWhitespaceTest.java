@@ -47,7 +47,9 @@ class FullSyncSkuWhitespaceTest {
                 .filter(s -> i.<Collection<String>>getArgument(0).contains(FullSyncSku.compact(s))).toList());
         when(wp.findFullSyncSkuAliases(any())).thenAnswer(i -> target.stream()
                 .filter(s -> i.<Collection<String>>getArgument(0).contains(FullSyncSku.compact(s.sku()))).toList());
+        when(wp.collectById(anyInt(),anyLong())).thenAnswer(i -> List.copyOf(target));
         when(wp.collectSeenWindow(anyInt(),any())).thenAnswer(i -> List.copyOf(target));
+        when(wp.inventoryForSync()).thenAnswer(i -> List.copyOf(target));
         when(woo.withoutWriteRetries(any())).thenAnswer(i -> ((Supplier<?>)i.getArgument(0)).get());
         when(woo.upsertProductsBatchOnce(any())).thenReturn(new WooApiClient.WooBatchResult(1,1,0));
         when(woo.requireUnitAttributeId()).thenReturn(87L);
@@ -56,13 +58,16 @@ class FullSyncSkuWhitespaceTest {
 
     @Test @SuppressWarnings("unchecked")
     void nightlyChunkUpdatesOriginalWooIdAndCreatesOnlyTheOtherSet() {
-        when(folio.findBetweenExcluding(any(),any(),any(),anyInt())).thenReturn(List.of(card(F7),card(F8)));
-        sync.runDurableChunk(50,"!",false,false);
+        when(folio.listExportSkusForDraftGuard()).thenAnswer(i -> List.copyOf(source));
+        var firstPage = sync.runDurableChunk(50,"!",false,false);
+        assertThat(firstPage.nextAfter()).isEqualTo("A1");
+        assertThat(sync.runDurableChunk(50,firstPage.nextAfter(),false,false).exhausted()).isTrue();
         var payload = ArgumentCaptor.forClass(Map.class);
-        verify(woo).upsertProductsBatchOnce(payload.capture());
-        assertThat(payload.getValue().keySet()).containsExactlyInAnyOrder("update","create");
-        var updates = (List<Map<String,Object>>)payload.getValue().get("update");
-        var creates = (List<Map<String,Object>>)payload.getValue().get("create");
+        verify(woo,times(2)).upsertProductsBatchOnce(payload.capture());
+        assertThat(payload.getAllValues().get(0).keySet()).containsExactly("update");
+        assertThat(payload.getAllValues().get(1).keySet()).containsExactly("create");
+        var updates = (List<Map<String,Object>>)payload.getAllValues().get(0).get("update");
+        var creates = (List<Map<String,Object>>)payload.getAllValues().get(1).get("create");
         assertThat(updates).singleElement().satisfies(u -> assertThat(u)
                 .containsEntry("id",119576L).doesNotContainKey("sku").doesNotContainValue("trash"));
         assertThat(creates).singleElement().satisfies(c -> assertThat(c).containsEntry("sku",W8));
@@ -103,7 +108,7 @@ class FullSyncSkuWhitespaceTest {
         assertThatThrownBy(() -> sync.runDurableChunk(50,"!",false,false)).hasMessageContaining("SKU_AMBIGUOUS");
         source.remove(W7);
         target.add(new SeenItem(F7,"",234L));
-        when(wp.collectSeenWindow(anyInt(),any())).thenReturn(List.of(target.get(0)));
+        when(wp.collectById(anyInt(),anyLong())).thenReturn(List.of(target.get(0)));
         assertThatThrownBy(() -> sync.runDurableChunk(50,"!",false,false)).hasMessageContaining("SKU_AMBIGUOUS");
         verify(woo,never()).upsertProductsBatchOnce(any());
     }
@@ -219,6 +224,23 @@ class FullSyncSkuWhitespaceTest {
         assertThatThrownBy(cards::checkDraftCoverage).hasMessageContaining("FULL_SYNC_SKU_AMBIGUOUS");
     }
 
+    @Test void additionsUseImmutablePositionsEvenWhenPreviousCreatesAreNowVisible() {
+        target.clear();
+        when(folio.listExportSkusForDraftGuard()).thenAnswer(i -> List.copyOf(source));
+        var page = cards.diffAdditions("A1", 1);
+        assertThat(page.last()).isFalse();
+        assertThat(page.toCreateFull()).extracting(CardTovExportOutDto::sku).containsExactly(F7);
+        target.add(new SeenItem(W7, "", 70L));
+        Collections.reverse(source);
+        var last = cards.diffAdditions(page.nextAfter(), 1);
+        assertThat(last.last()).isTrue();
+        assertThat(last.toCreateFull()).extracting(CardTovExportOutDto::sku).containsExactly(F8);
+        source.remove(F8);
+        assertThatThrownBy(() -> cards.diffAdditions(page.nextAfter(), 1)).hasMessageContaining("SOURCE_CHANGED");
+        source.clear();
+        assertThatThrownBy(() -> cards.diffAdditions("A1", 1)).hasMessageContaining("EMPTY_SOURCE");
+    }
+
     @Test void boundaryOnlyWooAliasOutsideThePageIsNotCreatedOrSilentlyLinked() {
         target.clear();
         target.add(new SeenItem(FullSyncSku.compact(F7),"",99L));
@@ -228,7 +250,8 @@ class FullSyncSkuWhitespaceTest {
 
     @Test void changedWooIdOrAnotherSpellingOutsideTheWindowVetoesEvenAnAbsentFolioSku() {
         source.clear();
-        when(wp.collectSeenWindow(anyInt(),any())).thenReturn(List.of(target.get(0)));
+        when(wp.collectById(anyInt(),anyLong())).thenReturn(List.of(target.get(0)));
+        when(wp.inventoryForSync()).thenReturn(List.copyOf(target)); // concurrent change after snapshot
         target.set(0,new SeenItem(W7,"old",333L));
         assertThatThrownBy(() -> sync.runDurableChunk(50,"!",false,false)).hasMessageContaining("DELETE_BLOCKED");
         target.set(0,new SeenItem(W7,"old",119576L));
