@@ -8,6 +8,7 @@ import java.util.function.Supplier;
 /** Only selected identifiers/codes go to Woo. Never forward SQL, URLs, response bodies or exception messages. */
 public final class FullSyncDiagnostic {
     private static final Set<String> PUBLIC_REASONS = Set.of(
+            "FULL_SYNC_PUBLICATION_CHANGED",
             "FOLIO_SUPPLIER_AMBIGUOUS", "FOLIO_SUPPLIER_UNAVAILABLE", "FULL_SYNC_SKU_SOURCE_CHANGED",
             "WOO_FULL_SYNC_SUPPLIER_UNSUPPORTED", "WOO_FULL_SYNC_MEASUREMENTS_UNSUPPORTED",
             "WOO_PRODUCT_MATCH_AMBIGUOUS", "WOO_PRODUCT_MATCH_MISSING",

@@ -13,6 +13,7 @@ import org.example.proect.lavka.dto.CardTovExportOutDto;
 import org.example.proect.lavka.dto.SeenItem;
 import org.example.proect.lavka.dto.sync.SyncRunResponse;
 import org.example.proect.lavka.utils.FullSyncSku;
+import org.example.proect.lavka.service.sync.AutoDraft;
 import static org.example.proect.lavka.service.sync.FullSyncDiagnostic.at;
 import static org.example.proect.lavka.service.sync.FullSyncDiagnostic.Stage.*;
 import org.springframework.stereotype.Service;
@@ -54,7 +55,7 @@ public class SyncServiceImpl implements SyncService {
                 seen.stream().map(SeenItem::postId).toList()));
         var diff = at(COMPARE_CATALOG, () -> wooApiClient.withoutWriteRetries(() ->
                 cardTovExportService.diffPage(after, size, seen.stream()
-                .map(s -> new CardTovExportService.ItemHash(s.sku(), s.hash() == null ? "" : s.hash())).toList(), force)));
+                .map(SyncServiceImpl::comparisonItem).toList(), force)));
         List<CardTovExportOutDto> updates = nzList(diff.toUpdateFull());
         List<CardTovExportOutDto> creates = nzList(diff.toCreateFull());
         List<String> deletes = nzList(diff.toDelete());
@@ -71,7 +72,7 @@ public class SyncServiceImpl implements SyncService {
             ids.put(update.sku(), id);
         }
         Map<String, Object> payload = at(BUILD_WOO_BATCH, () ->
-                buildWooBatchPayload(updates, creates, deletes, ids, updateIdsBySku, attributes, unitId));
+                buildWooBatchPayload(updates, creates, deletes, ids, updateIdsBySku, attributes, unitId, seen));
         if (!force) {
             var unitUpdates = at(READ_UNIT_BACKFILL, () -> unitOnlyUpdates(seen, updates, deletes, attributes, unitId));
             if (!unitUpdates.isEmpty()) {
@@ -86,15 +87,16 @@ public class SyncServiceImpl implements SyncService {
         for (Map<String, Object> part : splitBatchPayload(payload, Math.min(25, props.getMaxBatchSize()))) {
             if (dry) {
                 created += ((List<?>)part.getOrDefault("create", List.of())).size();
-                updated += ((List<?>)part.getOrDefault("update", List.of())).size();
-                drafted += ((List<?>)part.getOrDefault("delete", List.of())).size();
+                drafted += AutoDraft.draftCount(part);
+                updated += ((List<?>)part.getOrDefault("update", List.of())).size() - AutoDraft.draftCount(part);
                 continue;
             }
+            at(BUILD_WOO_BATCH, () -> verifyTransitions(part, seen));
             try {
                 var result = wooApiClient.upsertProductsBatchOnce(part);
                 if (result.errors().stream().anyMatch(e -> e.startsWith("WOO_BATCH_RESPONSE")))
                     throw new org.example.proect.lavka.service.sync.SyncOutcomeUnknownException(READ_BATCH_RECEIPT, null);
-                created += result.createdCount(); updated += result.updatedCount(); drafted += result.deletedCount();
+                created += result.createdCount(); updated += result.updatedCount(); drafted += result.draftedCount();
                 errors.addAll(result.errors());
             } catch (org.example.proect.lavka.service.sync.SyncOutcomeUnknownException e) {
                 throw e;
@@ -212,9 +214,7 @@ public class SyncServiceImpl implements SyncService {
                 // 3. готовим окно для diff (только sku + hash)
                 List<CardTovExportService.ItemHash> windowForDiff = windowRaw.stream()
                         .limit(wooWindowSize)
-                        .map(it -> new CardTovExportService.ItemHash(
-                                it.sku(),
-                                it.hash() == null ? "" : it.hash()))
+                        .map(SyncServiceImpl::comparisonItem)
                         .toList();
 
                 totalProcessed += windowForDiff.size();
@@ -272,7 +272,7 @@ public class SyncServiceImpl implements SyncService {
 
                         Map<String, Object> batchPayload = buildWooBatchPayload(
                                 toUpdateFull, toCreateFull, toDelete, existingIdsBySku, updateIdsBySku,
-                                attributeSnapshot, unitAttributeId
+                                attributeSnapshot, unitAttributeId, windowRaw.stream().limit(wooWindowSize).toList()
                         );
                         if (!unitOnly.isEmpty()) {
                             @SuppressWarnings("unchecked")
@@ -284,10 +284,10 @@ public class SyncServiceImpl implements SyncService {
                         if (isDry) {
                             totalCreated += batchAdd;
                             totalUpdated += batchUpd + unitOnly.size();
-                            totalDrafted += batchDel;
+                            totalDrafted += AutoDraft.draftCount(batchPayload);
                         } else {
                             final AtomicInteger batchNo = new AtomicInteger(0);
-                            int createdNow = 0, updatedNow = 0, deletedNow = 0;
+                            int createdNow = 0, updatedNow = 0, draftedNow = 0;
                             for (Map<String, Object> sub : subPayloads) {
                                 int no = batchNo.incrementAndGet();
                                 MDC.put("batchNo", String.valueOf(no));
@@ -295,17 +295,17 @@ public class SyncServiceImpl implements SyncService {
                                 String skus = extractSkusFromBatch(sub);
                                 log.info(OPS, "[sync.ops] upsert batch start size={} skus={}", countItems(sub), skus);
 
+                                verifyTransitions(sub, windowRaw);
                                 var res = postWithBisect(sub, 1, allErrors);
 
                                 String skusCreated = extractSkusFromSection(sub, "create");
                                 String skusUpdated = extractSkusFromSection(sub, "update");
-                                String skusDeleted = extractSkusFromSection(sub, "delete");
 
                                 log.info(OPS,
-                                        "[sync.ops] upsert batch done created={} [{}] updated={} [{}] deleted={} [{}] size={}",
+                                        "[sync.ops] upsert batch done created={} [{}] updated={} [{}] drafted={} size={}",
                                         res.createdCount(), skusCreated,
                                         res.updatedCount(), skusUpdated,
-                                        res.deletedCount(), skusDeleted,
+                                        res.draftedCount(),
                                         countItems(sub));
 
                                 if (log.isDebugEnabled()) {
@@ -314,10 +314,10 @@ public class SyncServiceImpl implements SyncService {
 
                                 createdNow += res.createdCount();
                                 updatedNow += res.updatedCount();
-                                deletedNow += res.deletedCount();
+                                draftedNow += res.draftedCount();
                             }
                             totalUpdated += updatedNow;
-                            totalDrafted += deletedNow;
+                            totalDrafted += draftedNow;
                             totalCreated += createdNow;
 
                             MDC.remove("batchNo"); // очистим ключ после подпакетов
@@ -434,7 +434,8 @@ public class SyncServiceImpl implements SyncService {
             Map<String, Long> existingIdsBySku,
             Map<String, Long> updateIdsBySku,
             Map<Long, List<Map<String, Object>>> attributeSnapshot,
-            long unitAttributeId
+            long unitAttributeId,
+            List<SeenItem> seen
     ) {
 
         toUpd    = (toUpd    == null) ? List.of() : toUpd;
@@ -442,6 +443,16 @@ public class SyncServiceImpl implements SyncService {
         toDelete = (toDelete == null) ? List.of() : toDelete;
         existingIdsBySku = (existingIdsBySku == null) ? java.util.Map.of() : existingIdsBySku;
         if (!toDelete.isEmpty()) cardTovExportService.verifyDeletionTargets(toDelete, existingIdsBySku);
+        Map<Long, SeenItem> byId = new LinkedHashMap<>();
+        for (SeenItem item : seen) byId.put(item.postId(), item);
+        List<SeenItem> withdrawals = new ArrayList<>();
+        for (String sku : toDelete) {
+            SeenItem item = byId.get(existingIdsBySku.get(sku));
+            if (item == null || !Objects.equals(sku, item.sku()) || item.postStatus() == null)
+                throw new FullSyncSku.Conflict("FULL_SYNC_DRAFT_TARGET_UNKNOWN", sku);
+            if ("publish".equals(item.postStatus())) withdrawals.add(item);
+        }
+        if (!withdrawals.isEmpty()) cardTovExportService.checkDraftCoverage();
 
         // ---------- create ----------
         java.util.List<java.util.Map<String,Object>> createList = new java.util.ArrayList<>();
@@ -450,7 +461,7 @@ public class SyncServiceImpl implements SyncService {
 
             Long knownId = null; // новых товаров в Woo ещё нет => id нет
             java.util.Map<String,Object> prod =
-                    mapDtoToWooProduct(dto, /*forceDraft=*/false, /*forUpdate=*/false, knownId);
+                    mapDtoToWooProduct(dto, false, knownId);
             addUnitAttribute(prod, dto.edinIzmer(), List.of(), unitAttributeId);
 
             // для create не указываем "id", Woo сам создаст
@@ -469,8 +480,17 @@ public class SyncServiceImpl implements SyncService {
                 knownId = updateIdsBySku.get(unitSkuKey(dto.sku()));
             }
 
-            java.util.Map<String,Object> prod =
-                    mapDtoToWooProduct(dto, /*forceDraft=*/false, /*forUpdate=*/true, knownId);
+            SeenItem item = byId.get(knownId);
+            if (item == null) throw new IllegalStateException("WOO_PRODUCT_MATCH_MISSING");
+            if (AutoDraft.owned(item) && dto.hash() != null && dto.hash().equals(item.hash())) {
+                Map<String,Object> restore = new LinkedHashMap<>();
+                restore.put("id", knownId);
+                AutoDraft.restore(restore);
+                updateList.add(restore);
+                continue;
+            }
+            java.util.Map<String,Object> prod = mapDtoToWooProduct(dto, true, knownId);
+            if (AutoDraft.owned(item)) AutoDraft.restore(prod);
             if (dto.edinIzmer() != null && !dto.edinIzmer().isBlank()) {
                 var attributes = attributeSnapshot.get(knownId);
                 if (attributes == null) throw new IllegalStateException("WOO_PRODUCT_ATTRIBUTES_UNAVAILABLE_FOR_UPDATE");
@@ -480,19 +500,11 @@ public class SyncServiceImpl implements SyncService {
             updateList.add(prod);
         }
 
-        // Only delete by a rechecked Woo ID. Never fall back to trashing a guessed SKU.
-        java.util.List<java.util.Map<String,Object>> deleteList = new java.util.ArrayList<>();
-        for (String sku : toDelete) {
-            if (sku == null || sku.isBlank()) continue;
-
-            deleteList.add(Map.of("id", existingIdsBySku.get(sku), "force", true));
-        }
+        for (SeenItem item : withdrawals) updateList.add(AutoDraft.withdraw(item));
 
         java.util.Map<String,Object> payload = new java.util.HashMap<>();
         if (!createList.isEmpty()) payload.put("create", createList);
         if (!updateList.isEmpty()) payload.put("update", updateList);
-        // добавляем delete[], если есть что удалять
-        if (!deleteList.isEmpty()) payload.put("delete", deleteList);
 
         return payload;
     }
@@ -517,6 +529,35 @@ public class SyncServiceImpl implements SyncService {
             result.add(update);
         }
         return result;
+    }
+
+    // Re-read only status transitions: a manual edit since the scan must veto the write.
+    private boolean verifyTransitions(Map<String,Object> batch, List<SeenItem> seen) {
+        if (!AutoDraft.hasTransition(batch)) return true;
+        var ids = new HashSet<Long>();
+        var withdrawals = new HashSet<Long>();
+        for (Object value : (List<?>)batch.get("update")) {
+            if (value instanceof Map<?,?> row && row.containsKey("status")) {
+                long id = ((Number)row.get("id")).longValue();
+                if (!ids.add(id)) throw new IllegalStateException("WOO_PRODUCT_MATCH_AMBIGUOUS");
+                if ("draft".equals(row.get("status"))) withdrawals.add(id);
+            }
+        }
+        var expected = seen.stream().filter(s -> ids.contains(s.postId())).toList();
+        var current = wpProductDao.findPublicationTargets(ids);
+        if (expected.size() != ids.size() || current.size() != ids.size()
+                || !new HashSet<>(expected).equals(new HashSet<>(current))) {
+            throw new IllegalStateException("FULL_SYNC_PUBLICATION_CHANGED");
+        }
+        if (!withdrawals.isEmpty()) cardTovExportService.assertAbsentBeforeDeletion(current.stream()
+                .filter(s -> withdrawals.contains(s.postId())).map(SeenItem::sku).toList());
+        return true;
+    }
+
+    // A reappearing card may have an unchanged _ms_hash. Force a fresh source match in that case.
+    private static CardTovExportService.ItemHash comparisonItem(SeenItem item) {
+        return new CardTovExportService.ItemHash(item.sku(),
+                AutoDraft.owned(item) || item.hash() == null ? "" : item.hash());
     }
 
     private static String unitSkuKey(String sku) { return FullSyncSku.key(sku); }
@@ -546,13 +587,11 @@ public class SyncServiceImpl implements SyncService {
      * knownId   - если товар уже существует в Woo, это его product_id.
      *             Если не null -> кладём "id": knownId, чтобы Woo понял что это update.
      *
-     * forceDraft - если true, статус товара жёстко "draft".
      * forUpdate  - просто флажок для логики, если вдруг потом захочешь вести себя по-разному
      *              при create vs update (например картинки не трогать на update).
      */
     private java.util.Map<String,Object> mapDtoToWooProduct(
             CardTovExportOutDto dto,
-            boolean forceDraft,
             boolean forUpdate,
             Long knownId
     ) {
@@ -585,7 +624,7 @@ public class SyncServiceImpl implements SyncService {
         // post_status не используем как признак скрытия: DEPARTAM управляет catalog_visibility.
         {
             Integer srcStatus = dto.status();
-            m.put("status", forceDraft ? "draft" : "publish");
+            if (!forUpdate) m.put("status", "publish");
             m.put("catalog_visibility",
                     srcStatus != null && srcStatus.intValue() == 1 ? "visible" : "hidden");
         }
@@ -682,8 +721,7 @@ public class SyncServiceImpl implements SyncService {
         List<Map<String, Object>> createList = (List<Map<String, Object>>) payload.getOrDefault("create", List.of());
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> updateList = (List<Map<String, Object>>) payload.getOrDefault("update", List.of());
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> deleteList = (List<Map<String, Object>>) payload.getOrDefault("delete", List.of());
+        if (payload.containsKey("delete")) throw new IllegalArgumentException("FULL_SYNC_DELETE_FORBIDDEN");
 
         List<Map<String, Object>> result = new ArrayList<>();
 
@@ -691,7 +729,6 @@ public class SyncServiceImpl implements SyncService {
         List<Map.Entry<String, Map<String, Object>>> all = new ArrayList<>();
         createList.forEach(m -> all.add(Map.entry("create", m)));
         updateList.forEach(m -> all.add(Map.entry("update", m)));
-        deleteList.forEach(m -> all.add(Map.entry("delete", m)));
 
         for (int i = 0; i < all.size(); i += maxBatchSize) {
             int end = Math.min(i + maxBatchSize, all.size());
@@ -700,19 +737,16 @@ public class SyncServiceImpl implements SyncService {
             Map<String, Object> subPayload = new HashMap<>();
             List<Map<String, Object>> subCreate = new ArrayList<>();
             List<Map<String, Object>> subUpdate = new ArrayList<>();
-            List<Map<String, Object>> subDelete = new ArrayList<>();
 
             for (var e : sub) {
                 switch (e.getKey()) {
                     case "create" -> subCreate.add(e.getValue());
                     case "update" -> subUpdate.add(e.getValue());
-                    case "delete" -> subDelete.add(e.getValue());
                 }
             }
 
             if (!subCreate.isEmpty()) subPayload.put("create", subCreate);
             if (!subUpdate.isEmpty()) subPayload.put("update", subUpdate);
-            if (!subDelete.isEmpty()) subPayload.put("delete", subDelete);
 
             result.add(subPayload);
         }
@@ -723,6 +757,14 @@ public class SyncServiceImpl implements SyncService {
 
     private WooApiClient.WooBatchResult postWithBisect(Map<String,Object> sub, int minSize,
                                                        List<String> allErrors) {
+        if (AutoDraft.hasTransition(sub)) {
+            // A transport failure may follow a committed status change. Do not retry or bisect.
+            var result = wooApiClient.upsertProductsBatchOnce(sub);
+            if (result.errors().stream().anyMatch(e -> e.startsWith("WOO_BATCH_RESPONSE")))
+                throw new org.example.proect.lavka.service.sync.SyncOutcomeUnknownException(READ_BATCH_RECEIPT, null);
+            allErrors.addAll(result.errors());
+            return result;
+        }
         try {
             var result = wooApiClient.upsertProductsBatch(sub);
             // HTTP 200 can contain individual Woo errors. Do not retry confirmed successes.
@@ -745,7 +787,7 @@ public class SyncServiceImpl implements SyncService {
             var r1 = postWithBisect(halves.get(0), minSize, allErrors);
             var r2 = postWithBisect(halves.get(1), minSize, allErrors);
             return new WooApiClient.WooBatchResult(r1.createdCount()+r2.createdCount(),
-                    r1.updatedCount()+r2.updatedCount(), r1.deletedCount()+ r2.deletedCount());
+                    r1.updatedCount()+r2.updatedCount(), r1.draftedCount()+ r2.draftedCount());
         }
     }
 
@@ -753,7 +795,6 @@ public class SyncServiceImpl implements SyncService {
     private String extractSkusFromBatch(Map<String,Object> payload){
         List<Map<String,Object>> c = (List<Map<String,Object>>) payload.getOrDefault("create", List.of());
         List<Map<String,Object>> u = (List<Map<String,Object>>) payload.getOrDefault("update", List.of());
-        List<Map<String,Object>> d = (List<Map<String,Object>>) payload.getOrDefault("delete", List.of());
         List<String> out = new ArrayList<>();
 
         Map<Long,String> id2sku = org.example.proect.lavka.utils.LogCtx.ID2SKU.get();
@@ -766,10 +807,6 @@ public class SyncServiceImpl implements SyncService {
         for (var m: u) {
             String sku = valAsString(m.get("sku"));
             if (sku == null) sku = skuFromIdMap(m.get("id"), id2sku);
-            out.add(sku != null ? sku : valAsString(m.get("id")));
-        }
-        for (var m: d) {
-            String sku = skuFromIdMap(m.get("id"), id2sku); // в delete у нас id обязателен (когда есть)
             out.add(sku != null ? sku : valAsString(m.get("id")));
         }
         return String.join(",", out);
@@ -805,8 +842,7 @@ public class SyncServiceImpl implements SyncService {
     @SuppressWarnings("unchecked")
     private int countItems(Map<String,Object> payload){
         return ((List<?>)payload.getOrDefault("create", List.of())).size()
-                + ((List<?>)payload.getOrDefault("update", List.of())).size()
-                + ((List<?>)payload.getOrDefault("delete", List.of())).size();
+                + ((List<?>)payload.getOrDefault("update", List.of())).size();
     }
 
     @SuppressWarnings("unchecked")
@@ -816,8 +852,6 @@ public class SyncServiceImpl implements SyncService {
                 .forEach(m -> all.add(Map.entry("create", m)));
         ((List<Map<String,Object>>)payload.getOrDefault("update", List.of()))
                 .forEach(m -> all.add(Map.entry("update", m)));
-        ((List<Map<String,Object>>)payload.getOrDefault("delete", List.of()))
-                .forEach(m -> all.add(Map.entry("delete", m)));
 
         int mid = Math.max(1, all.size()/2);
         return List.of(rebuildPayload(all.subList(0, mid)),
@@ -826,17 +860,15 @@ public class SyncServiceImpl implements SyncService {
 
     private Map<String,Object> rebuildPayload(List<Map.Entry<String, Map<String,Object>>> items){
         Map<String,Object> p = new HashMap<>();
-        List<Map<String,Object>> c = new ArrayList<>(), u = new ArrayList<>(), d = new ArrayList<>();
+        List<Map<String,Object>> c = new ArrayList<>(), u = new ArrayList<>();
         for (var e: items) {
             switch (e.getKey()) {
                 case "create" -> c.add(e.getValue());
                 case "update" -> u.add(e.getValue());
-                case "delete" -> d.add(e.getValue());
             }
         }
         if (!c.isEmpty()) p.put("create", c);
         if (!u.isEmpty()) p.put("update", u);
-        if (!d.isEmpty()) p.put("delete", d);
         return p;
     }
 
@@ -845,7 +877,6 @@ public class SyncServiceImpl implements SyncService {
         try {
             List<Map<String,Object>> c = (List<Map<String,Object>>) sub.getOrDefault("create", List.of());
             List<Map<String,Object>> u = (List<Map<String,Object>>) sub.getOrDefault("update", List.of());
-            List<Map<String,Object>> d = (List<Map<String,Object>>) sub.getOrDefault("delete", List.of());
             for (var m: c) log.debug(OPS, "[sync.ops] CREATE sku={} id?={}", m.get("sku"), m.get("id"));
             for (var m: u) {
                 String st = String.valueOf(m.getOrDefault("status", ""));
@@ -853,7 +884,6 @@ public class SyncServiceImpl implements SyncService {
                 else if ("trash".equals(st)) log.debug(OPS, "[sync.ops] TRASH  sku/id={}/{}", m.get("sku"), m.get("id"));
                 else                         log.debug(OPS, "[sync.ops] UPDATE sku/id={}/{}", m.get("sku"), m.get("id"));
             }
-            for (var m: d) log.debug(OPS, "[sync.ops] DELETE id={}", m.get("id"));
         } catch (Exception ignore) {}
     }
 }

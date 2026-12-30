@@ -53,7 +53,7 @@ class SyncServiceUnitAttributeTest {
                 .containsEntry("visible",true).containsEntry("variation",false).containsEntry("position",9);
         assertThat(product).containsEntry("id",100L).containsEntry("name","Test product")
                 .doesNotContainKeys("weight","dimensions").containsEntry("description","source description")
-                .containsEntry("status","publish").containsEntry("catalog_visibility","visible")
+                .doesNotContainKey("status").containsEntry("catalog_visibility","visible")
                 .containsEntry("lavka_folio_measurements",Map.of("weight",2d,"length",1d,"width",3d,"height",4d))
                 .containsEntry("categories",List.of(Map.of("id",12L)));
         assertThat(product.get("meta_data")).isEqualTo(List.of(

@@ -17,6 +17,10 @@ public interface WpProductDao {
      */
     List<SeenItem> collectSeenWindow(int limit, String cursorAfter);
 
+    List<String> listManagedSkusForDraftGuard();
+
+    List<SeenItem> findPublicationTargets(Collection<Long> ids);
+
     Map<String, Long> findIdsBySkus(Collection<String> skus);
 
     List<SeenItem> findFullSyncSkuAliases(Collection<String> compactKeys);

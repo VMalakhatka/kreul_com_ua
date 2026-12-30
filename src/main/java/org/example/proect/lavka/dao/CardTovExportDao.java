@@ -8,6 +8,8 @@ import java.util.Collection;
 import java.util.List;
 
 public interface CardTovExportDao {
+    List<String> listExportSkusForDraftGuard();
+
     List<CardTovExportDto> findPage(String after, int limit);
 
 

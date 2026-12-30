@@ -128,6 +128,11 @@ public class CardTovExportDaoImpl extends AbstractRetryingDao implements CardTov
     }
 
     @Override
+    public List<String> listExportSkusForDraftGuard() {
+        return namedJdbc.queryForList("SELECT sku FROM dbo.card_tov_export", Map.of(), String.class);
+    }
+
+    @Override
     public List<String> findFullSyncSkuAliases(Collection<String> compactKeys) {
         if (compactKeys.isEmpty()) return List.of();
         // SQL Server 2000: use the export source, not the current Woo/Folio page.

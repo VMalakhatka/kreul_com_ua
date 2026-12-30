@@ -4,6 +4,7 @@ import jakarta.annotation.Nullable;
 import org.example.proect.lavka.client.support.RetryingRestExecutor;
 import org.example.proect.lavka.dto.category.WooCategory;
 import org.example.proect.lavka.property.WooProperties;
+import org.example.proect.lavka.service.sync.AutoDraft;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
@@ -245,11 +246,11 @@ public class WooApiClient {
     public record WooBatchResult(
             int createdCount,
             int updatedCount,
-            int deletedCount,
+            int draftedCount,
             List<String> errors
     ) {
-        public WooBatchResult(int createdCount, int updatedCount, int deletedCount) {
-            this(createdCount, updatedCount, deletedCount, List.of());
+        public WooBatchResult(int createdCount, int updatedCount, int draftedCount) {
+            this(createdCount, updatedCount, draftedCount, List.of());
         }
     }
 
@@ -354,6 +355,7 @@ public class WooApiClient {
             return new WooBatchResult(0, 0, 0);
         }
 
+        if (payload.containsKey("delete")) throw new IllegalArgumentException("FULL_SYNC_DELETE_FORBIDDEN");
         String url = props.getBaseUrl() + "/products/batch";
 
         @SuppressWarnings("unchecked")
@@ -363,24 +365,35 @@ public class WooApiClient {
         Map body = resp.getBody();
         if (resp.getStatusCode().is2xxSuccessful()) {
             var errors = new ArrayList<String>();
-            int c = batchSuccessCount("create", payload, body, errors);
-            int u = batchSuccessCount("update", payload, body, errors);
-            int d = batchSuccessCount("delete", payload, body, errors);
-            return new WooBatchResult(c, u, d, List.copyOf(errors));
+            var created = batchSuccessCount("create", payload, body, errors);
+            var updated = batchSuccessCount("update", payload, body, errors);
+            return new WooBatchResult(created.count(), updated.count(), updated.drafts(), List.copyOf(errors));
         } else {
             return new WooBatchResult(0, 0, 0, List.of("WOO_BATCH_RESPONSE_FAILED"));
         }
     }
 
-    private static int batchSuccessCount(String section, Map<String, Object> request,
+    private record Confirmed(int count, int drafts) {}
+
+    private static Confirmed batchSuccessCount(String section, Map<String, Object> request,
             Map<?, ?> response, List<String> errors) {
-        if (!(request.get(section) instanceof List<?> sent) || sent.isEmpty()) return 0;
+        if (!(request.get(section) instanceof List<?> sent) || sent.isEmpty()) return new Confirmed(0, 0);
         List<?> received = response != null && response.get(section) instanceof List<?> rows ? rows : List.of();
         if (received.size() != sent.size()) errors.add("WOO_BATCH_RESPONSE_INCOMPLETE: " + section);
-        int count = 0;
+        int count = 0, drafts = 0;
         for (int i = 0; i < Math.min(sent.size(), received.size()); i++) {
             if (received.get(i) instanceof Map<?, ?> row && !row.containsKey("error")
                     && row.get("id") instanceof Number id && id.longValue() > 0) {
+                if ("update".equals(section) && sent.get(i) instanceof Map<?,?> target && target.containsKey("status")) {
+                    if (!AutoDraft.confirmed(target, row)) {
+                        errors.add("WOO_BATCH_RESPONSE_UNCONFIRMED_STATUS: update[" + i + "]");
+                        continue;
+                    }
+                    if ("draft".equals(target.get("status"))) {
+                        drafts++;
+                        continue;
+                    }
+                }
                 count++;
             } else {
                 String code = "INVALID_RESULT";
@@ -391,7 +404,7 @@ public class WooApiClient {
                         + ("INVALID_RESULT".equals(code) ? "" : rejectedItem(sent.get(i))));
             }
         }
-        return count;
+        return new Confirmed(count, drafts);
     }
 
     private static String rejectedItem(Object sent) {

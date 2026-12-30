@@ -97,7 +97,10 @@ public class CardTovExportService {
     }
 
     public DiffResult diffPage(String afterSku, int limit, List<ItemHash> seen) {
-        return diffPage(afterSku, limit, seen, false);
+        var result = diffPage(afterSku, limit, seen, false);
+        // The standalone diff is also consumed by an older WordPress client.
+        if (!result.toDelete().isEmpty()) checkDraftCoverage();
+        return result;
     }
 
     public DiffResult diffPage(String afterSku, int limit, List<ItemHash> seen, boolean forceRefresh) {
@@ -512,6 +515,28 @@ public class CardTovExportService {
         }
         pending.removeAll(confirmed);
         if (!pending.isEmpty()) throw new FullSyncSku.Conflict("FULL_SYNC_DELETE_BLOCKED", pending.iterator().next());
+    }
+
+    /** Never estimate coverage from a single window or the cumulative (non-unique) processed counter. */
+    void checkDraftCoverage() {
+        Set<String> source = uniqueKeys(dao.listExportSkusForDraftGuard());
+        Set<String> managed = uniqueKeys(wpProductDao.listManagedSkusForDraftGuard());
+        int total = managed.size();
+        managed.removeAll(source);
+        int limit = Math.min(25, Math.max(1, total / 100));
+        if (source.isEmpty() || managed.size() == total || managed.size() > limit) {
+            throw new FullSyncSku.Conflict("FULL_SYNC_DRAFT_LIMIT_EXCEEDED",
+                    "missing=" + managed.size() + " managed=" + total + " limit=" + limit);
+        }
+    }
+
+    private static Set<String> uniqueKeys(List<String> skus) {
+        var unique = new HashSet<String>();
+        for (String sku : skus) {
+            String key = FullSyncSku.key(sku);
+            if (key.isEmpty() || !unique.add(key)) throw ambiguous(sku);
+        }
+        return unique;
     }
 
     private List<SeenItem> wooAliases(Collection<String> skus) {

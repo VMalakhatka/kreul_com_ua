@@ -49,10 +49,10 @@ The Folio tail is processed even when no Woo products remain. Normal runs retain
 hash-based skipping; force refresh ignores hashes. Dry run does not write products
 or category descriptions; existing diff category-path resolution may create missing
 categories, as in the legacy preview. Do not describe this as an entirely read-only
-preview. The historical JSON counter `drafted` counts acknowledged `delete[]`
-operations, not soft drafts. Genuine removals retain the existing deletion policy;
-whitespace differences are not evidence of removal.
-The new UI labels it "Removed from Woo". Counts are checkpointed chunks only; an uncertain final chunk may have
+preview. The JSON counter `drafted` counts confirmed transitions to draft (planned
+transitions in dry run). Restoring a card counts as an update. Existing historical
+jobs retain the old meaning of this counter (permanent removal). No API field was
+renamed. Label new results "Moved to draft". Counts are checkpointed chunks only; an uncertain final chunk may have
 additional writes that are deliberately not claimed as confirmed progress.
 
 Before each chunk Java confirms the same WordPress lease through authenticated
@@ -81,7 +81,7 @@ description writes also bypass legacy automatic retries in this workflow.
 `safeToRelease:true` is emitted only after Java has stopped issuing writes for
 this job; WordPress validates job identity and request fields before unlocking.
 
-## SKU matching and deletion guard
+## SKU matching and publication guard
 
 Raw Folio and Woo SKUs remain the source of paging cursors. Only for identity,
 leading/trailing spaces are trimmed and runs of spaces, tabs, CR/LF and NBSP
@@ -96,10 +96,31 @@ key, or create a new card alongside a Woo SKU differing only by word boundaries.
 Before planning a removal and again when building the outgoing batch, check the
 entire Folio export source with spaces removed. For example, `AB12` and `AB 12`
 are not auto-merged but their resemblance vetoes deletion. A failed read is not
-evidence of absence. Re-read the Woo SKU and ID before building the deletion;
+evidence of absence. Re-read the Woo SKU and ID before preparing the draft;
 there is no fallback to trash by SKU. A conflict stops the affected batch before product writes;
 inspect the reported SKU (`FULL_SYNC_SKU_AMBIGUOUS` / `FULL_SYNC_DELETE_BLOCKED`).
 No data migration or restoration of previously deleted Woo IDs is performed.
+
+The Java writers send only `create` and `update`. The legacy diff name `toDelete`
+means missing candidates, never permission to delete. When a published product
+disappears, update only its ID, status and `_lavka_folio_auto_draft` marker
+(`v1:<productId>:<FullSyncSku.key>`). If it returns, only a draft carrying that
+exact marker is republished and the marker reset to `0`, even with an unchanged
+hash. Other existing cards retain their publication status, including during
+force refresh. Manual drafts are not claimed. A repeated absence is a no-op.
+Read the status, identity, hash and marker again before the write. A change
+vetoes the batch. Verify ID, status and marker in the Woo receipt. An uncertain
+transition must be inspected, never retried automatically. The pre-write check
+is not an atomic lock against edits inside WordPress during the HTTP call.
+
+Before any withdrawal, compare the complete export key set to published Woo SKUs
+and previous marked drafts across all pages. Empty sources, no common SKU,
+ambiguous keys, or more missing products than `min(25, max(1, floor(managed/100)))`
+block withdrawal. Inspect `FULL_SYNC_DRAFT_LIMIT_EXCEEDED` and restore source
+coverage before retrying; previous automatic drafts count towards the limit.
+This threshold detects large drops, not isolated omissions in a partial feed.
+Do not roll back to a writer that treats missing SKUs as deletions. Suspend full
+sync first and inspect marked IDs and any uncertain receipts.
 
 If a job reports `READ_WOO_SKU_ALIASES` and MariaDB error 1270, check that
 the Java query uses a UTF-8 NBSP literal rather than `CONVERT`. The latter

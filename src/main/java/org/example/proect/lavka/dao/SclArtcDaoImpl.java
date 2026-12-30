@@ -192,13 +192,15 @@ public class SclArtcDaoImpl implements SclArtcDao {
 
         @Override
         public List<StockRow> findFreeBySkus(Set<Integer> scladIds, List<String> skus) {
+            // Stock lookup keys only strip U+0020. Keep raw aliases separate in the
+            // aggregate: SQL Server's text comparison can hide trailing spaces.
             final String sql = """
         SELECT a.COD_ARTIC AS sku,
                SUM(ISNULL(a.REZ_KOLCH,0)) AS free_qty
         FROM dbo.SCL_ARTC a
         WHERE a.ID_SCLAD IN (:sclads)
-          AND a.COD_ARTIC IN (:skus)
-        GROUP BY a.COD_ARTIC
+          AND LTRIM(RTRIM(a.COD_ARTIC)) IN (:skus)
+        GROUP BY a.COD_ARTIC, DATALENGTH(a.COD_ARTIC), CONVERT(VARBINARY(255), a.COD_ARTIC)
         ORDER BY a.COD_ARTIC
     """;
 

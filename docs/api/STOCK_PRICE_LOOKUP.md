@@ -11,3 +11,15 @@ Each response item echoes the original requested SKU in request order.
 Missing retail or a missing mapped role price is null, never an inferred zero.
 Consumers must preserve the corresponding saved price on missing data and
 accept an explicit numeric zero. Deploy the Woo consumer guard before Java.
+
+## Availability keys (not prices)
+
+`POST /admin/stock/stock/query` and the stock lookup in `/admin/stock/stock/movements`
+match on SKU without leading or trailing ASCII spaces (U+0020). No case folding,
+internal whitespace, NBSP or punctuation replacement. Query each distinct key once
+before chunking; return the original request spelling and order, including repeat
+occurrences. Keep locations separate. The SQL aggregate retains distinct raw
+spellings so ambiguous rows cannot silently add to stock or turn into zero.
+An empty key, different requested spellings for one key, an unexpected SQL key,
+duplicate location ID or multiple aggregates per location/key aborts the response.
+Do not apply a failed batch as zero stock. Price rules and stored SKUs are unchanged.

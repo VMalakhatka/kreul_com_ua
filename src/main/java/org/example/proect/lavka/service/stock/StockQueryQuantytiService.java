@@ -18,24 +18,48 @@ import java.util.*;
                 return new StockQueryResponse(List.of());
             }
 
-            // sku -> (locationId -> qty)
+            // Query each key once (before DAO chunking), but echo the original
+            // caller's SKU and order, including identical repetitions.
+            Map<String, String> requested = new LinkedHashMap<>();
+            for (String sku : req.skus()) {
+                String key = stockKey(sku);
+                String previous = requested.putIfAbsent(key, sku);
+                if (previous != null && !previous.equals(sku)) {
+                    throw new IllegalArgumentException("STOCK_SKU_AMBIGUOUS: request, key=" + diagnostic(key));
+                }
+            }
+            List<String> keys = List.copyOf(requested.keySet());
+            Set<Long> locations = new HashSet<>();
             Map<String, Map<Long, Integer>> acc = new HashMap<>();
 
-            for (StockQueryRequest.LocationCodes loc : (req.locations() == null ? List.<StockQueryRequest.LocationCodes>of() : req.locations())) {
+            for (StockQueryRequest.LocationCodes loc : req.locations()) {
+                if (!locations.add(loc.id())) {
+                    throw new IllegalArgumentException("STOCK_LOCATION_AMBIGUOUS: " + loc.id());
+                }
                 Set<Integer> sclads = new HashSet<>(loc.codes()); // MSSQL ID_SCLAD
 
-                // DAO сам порежет на чанки с учётом настроек
-                var rows = sclArtcDao.findFreeBySkus(sclads, req.skus());
+                var rows = sclArtcDao.findFreeBySkus(sclads, keys);
                 for (var r : rows) {
-                    acc.computeIfAbsent(r.sku(), k -> new HashMap<>())
-                            .merge(loc.id(), r.freeQty(), Integer::sum);
+                    String key = stockKey(r.sku());
+                    if (!requested.containsKey(key)) {
+                        throw new IllegalStateException("STOCK_SKU_UNEXPECTED: location=" + loc.id()
+                                + ", key=" + diagnostic(key));
+                    }
+                    // DAO already summed this warehouse group. A second row for
+                    // the same key is ambiguous, not an additional quantity.
+                    Integer old = acc.computeIfAbsent(key, k -> new HashMap<>())
+                            .putIfAbsent(loc.id(), r.freeQty());
+                    if (old != null) {
+                        throw new IllegalStateException("STOCK_SKU_AMBIGUOUS: location=" + loc.id()
+                                + ", key=" + diagnostic(key));
+                    }
                 }
             }
 
             // собрать ответ в порядке запроса
             List<StockQueryResponse.SkuStock> items = new ArrayList<>(req.skus().size());
             for (String sku : req.skus()) {
-                Map<Long, Integer> byLoc = acc.getOrDefault(sku, Map.of());
+                Map<Long, Integer> byLoc = acc.getOrDefault(stockKey(sku), Map.of());
 
                 List<StockQueryResponse.LocQty> lines = req.locations().stream()
                         .map(loc -> new StockQueryResponse.LocQty(
@@ -50,5 +74,20 @@ import java.util.*;
             }
 
             return new StockQueryResponse(items);
+        }
+
+        // Match SQL Server 2000 LTRIM/RTRIM. Do not fold case, change inner
+        // spaces or equate NBSP, tabs or different punctuation.
+        private static String stockKey(String sku) {
+            if (sku == null) throw new IllegalArgumentException("STOCK_SKU_EMPTY");
+            int begin = 0, end = sku.length();
+            while (begin < end && sku.charAt(begin) == ' ') begin++;
+            while (end > begin && sku.charAt(end - 1) == ' ') end--;
+            if (begin == end) throw new IllegalArgumentException("STOCK_SKU_EMPTY");
+            return sku.substring(begin, end);
+        }
+
+        private static String diagnostic(String key) {
+            return key.replaceAll("\\p{Cntrl}", "?");
         }
     }

@@ -118,12 +118,25 @@ public class WpProductDaoImpl extends AbstractRetryingDao implements WpProductDa
     }
 
     @Override
-    public List<SeenItem> collectSeenWindow(int limit, @Nullable String afterSku) {
-        // build SQL with optional afterSku
-        String baseSql = """
+    public List<String> listManagedSkusForDraftGuard() {
+        // Include previous auto-drafts so a restart or a different page cannot reset the safety limit.
+        return withRetry("wp.draftGuard", () -> jdbc.queryForList("""
+                SELECT sku.meta_value
+                FROM wp_posts p JOIN wp_postmeta sku ON sku.post_id=p.ID AND sku.meta_key='_sku'
+                WHERE p.post_type='product' AND sku.meta_value <> ''
+                  AND (p.post_status='publish' OR (p.post_status='draft' AND EXISTS (
+                    SELECT 1 FROM wp_postmeta m WHERE m.post_id=p.ID
+                      AND m.meta_key='_lavka_folio_auto_draft' AND m.meta_value LIKE 'v1:%')))
+                """, String.class));
+    }
+
+    private static final String PRODUCT_STATE = """
         SELECT sku.post_id           AS post_id,
                sku.meta_value        AS sku,
-               COALESCE(h.meta_value, '') AS hash
+               COALESCE(h.meta_value, '') AS hash,
+               p.post_status,
+               (SELECT m.meta_value FROM wp_postmeta m WHERE m.post_id=p.ID
+                  AND m.meta_key='_lavka_folio_auto_draft') AS auto_draft
         FROM wp_postmeta sku
         JOIN wp_posts p
           ON p.ID = sku.post_id
@@ -132,6 +145,23 @@ public class WpProductDaoImpl extends AbstractRetryingDao implements WpProductDa
           ON h.post_id = sku.post_id
          AND h.meta_key = '_ms_hash'
         WHERE sku.meta_key = '_sku'
+        """;
+
+    private static SeenItem productState(ResultSet rs, int row) throws SQLException {
+        return new SeenItem(rs.getString("sku"), rs.getString("hash"), rs.getLong("post_id"),
+                rs.getString("post_status"), rs.getString("auto_draft"));
+    }
+
+    @Override
+    public List<SeenItem> findPublicationTargets(Collection<Long> ids) {
+        if (ids.isEmpty()) return List.of();
+        return wpNamedJdbc.query(PRODUCT_STATE + " AND p.ID IN (:ids)", Map.of("ids", ids),
+                WpProductDaoImpl::productState);
+    }
+
+    @Override
+    public List<SeenItem> collectSeenWindow(int limit, @Nullable String afterSku) {
+        String baseSql = PRODUCT_STATE + """
         /**AFTER_COND**/
         ORDER BY sku.meta_value ASC
         LIMIT :lim
@@ -148,12 +178,7 @@ public class WpProductDaoImpl extends AbstractRetryingDao implements WpProductDa
             sql = baseSql.replace("/**AFTER_COND**/", "");
         }
 
-        return withRetry("wp.collectSeenWindow", () -> wpNamedJdbc.query(sql, params, (rs, rowNum) -> new SeenItem(
-                rs.getString("sku"),
-                rs.getString("hash"),
-                rs.getLong("post_id")
-                ))
-        );
+        return withRetry("wp.collectSeenWindow", () -> wpNamedJdbc.query(sql, params, WpProductDaoImpl::productState));
     }
 
     @Override
